@@ -1,0 +1,805 @@
+import { fetchFile, fetchState, saveFile, startRun, updateStep } from './api.js';
+import { element, formatDateTime, icon, textSpan } from './dom.js';
+import { Editor, type EditorMode } from './editor.js';
+import { renderGraph, type GraphSize } from './graph.js';
+import { STATUS_LABELS, TIER_COLORS } from './icons.js';
+import { STATUS_OPTIONS, countByStatus, latestRun } from './selectors.js';
+import { renderSidebar } from './sidebar.js';
+import { isRecord } from '../shared/guards.js';
+import type { AgentProfile, ChangeEvent, Pipeline, PipelineStep, Problem, ProjectSnapshot, StepStatus } from '../shared/types.js';
+
+type SaveStatus = 'saved' | 'saving' | 'error' | 'conflict';
+
+interface AppState {
+  snapshot: ProjectSnapshot | null;
+  selectedPipelineId: string | null;
+  selectedStepId: string | null;
+  openFile: string | null;
+  savedText: string;
+  clientId: string;
+  connected: boolean;
+}
+
+const SAVE_DELAY_MS = 350;
+const REFRESH_DELAY_MS = 120;
+const TOAST_MS = 4500;
+const DEFAULT_SIDE_WIDTH = 480;
+const MIN_ZOOM = 0.4;
+const MAX_ZOOM = 1.5;
+
+const SAVE_STATUS_LABELS: Record<SaveStatus, string> = {
+  saved: 'Сохранено',
+  saving: 'Сохранение…',
+  error: 'Не сохранено',
+  conflict: 'Изменён снаружи',
+};
+
+const EDITOR_MODES: ReadonlyArray<{ mode: EditorMode; label: string }> = [
+  { mode: 'split', label: 'Сплит' },
+  { mode: 'edit', label: 'Редактор' },
+  { mode: 'preview', label: 'Просмотр' },
+];
+
+const state: AppState = {
+  snapshot: null,
+  selectedPipelineId: new URLSearchParams(window.location.search).get('pipeline'),
+  selectedStepId: null,
+  openFile: null,
+  savedText: '',
+  clientId: `web-${Math.random().toString(36).slice(2, 10)}`,
+  connected: false,
+};
+
+let editor: Editor;
+let saveStatus: SaveStatus = 'saved';
+let externalChange = false;
+let saveTimer: number | null = null;
+let refreshTimer: number | null = null;
+let saveChain: Promise<void> = Promise.resolve();
+let zoom = 1;
+let sideOpen = true;
+let graphSize: GraphSize = { width: 0, height: 0 };
+
+function byId<T extends HTMLElement>(id: string): T {
+  const found = document.getElementById(id);
+
+  if (found === null) {
+    throw new Error(`Элемент #${id} не найден`);
+  }
+
+  return found as T;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function notify(message: string, kind: 'info' | 'error' = 'info'): void {
+  const toast = element('div', `toast toast--${kind}`);
+
+  toast.textContent = message;
+  byId('toasts').append(toast);
+  window.setTimeout(() => toast.remove(), TOAST_MS);
+}
+
+function selectedPipeline(): Pipeline | null {
+  const snapshot = state.snapshot;
+
+  if (snapshot === null || state.selectedPipelineId === null) {
+    return null;
+  }
+
+  return snapshot.pipelines.find((pipeline) => pipeline.id === state.selectedPipelineId) ?? null;
+}
+
+function selectedStep(): PipelineStep | null {
+  const pipeline = selectedPipeline();
+
+  if (pipeline === null || state.selectedStepId === null) {
+    return null;
+  }
+
+  return pipeline.steps.find((step) => step.id === state.selectedStepId) ?? null;
+}
+
+function findAgent(id: string | null): AgentProfile | null {
+  if (id === null || state.snapshot === null) {
+    return null;
+  }
+
+  return state.snapshot.agents.find((agent) => agent.id === id) ?? null;
+}
+
+function renderAll(): void {
+  const snapshot = state.snapshot;
+
+  byId('project-name').textContent = snapshot === null ? '' : `${snapshot.name} · ${snapshot.dir}`;
+
+  renderSidebar(byId('sidebar'), snapshot, state.selectedPipelineId, state.openFile, {
+    onSelectPipeline: (id) => {
+      void selectPipeline(id);
+    },
+    onSelectFile: (file) => {
+      void openFile(file);
+    },
+  });
+
+  renderHeader();
+  renderGraphArea();
+  renderInspector();
+  renderEditorHead();
+  renderLive();
+}
+
+function renderLive(): void {
+  const live = byId('live');
+
+  live.classList.toggle('is-online', state.connected);
+  live.replaceChildren(element('i'), textSpan('', state.connected ? 'обновления в реальном времени' : 'нет связи с сервером'));
+}
+
+function renderHeader(): void {
+  const container = byId('pipeline-header');
+  const pipeline = selectedPipeline();
+  const snapshot = state.snapshot;
+
+  if (pipeline === null || snapshot === null) {
+    container.replaceChildren(textSpan('empty-hint', 'Пайплайнов пока нет. Добавьте файл в .pbmad/pipelines.'));
+
+    return;
+  }
+
+  const run = latestRun(snapshot, pipeline.id);
+  const top = element('div', 'pipeline__top');
+  const title = element('div', 'pipeline__title');
+  const heading = element('h1');
+  const startButton = element('button', 'btn btn--primary');
+  const description = element('p', 'pipeline__description');
+  const meta = element('div', 'pipeline__meta');
+  const runBar = element('div', 'runbar');
+
+  heading.textContent = pipeline.name;
+  title.append(icon(run?.status ?? 'queued'), heading);
+  startButton.type = 'button';
+  startButton.textContent = 'Запустить';
+  startButton.addEventListener('click', () => {
+    void handleStartRun();
+  });
+  top.append(title, startButton);
+  description.textContent = pipeline.description;
+
+  if (pipeline.when.length > 0) {
+    const when = element('span', 'meta-item');
+
+    when.append(textSpan('meta-item__label', 'Когда:'), textSpan('meta-item__value', pipeline.when));
+    meta.append(when);
+  }
+
+  for (const ruleId of pipeline.rules) {
+    const rule = snapshot.rules.find((item) => item.id === ruleId);
+    const chip = element('button', 'chip');
+
+    chip.type = 'button';
+    chip.textContent = rule?.title ?? ruleId;
+    chip.title = 'Открыть правило';
+    chip.addEventListener('click', () => {
+      if (rule !== undefined) {
+        void openFile(rule.file);
+      }
+    });
+    meta.append(chip);
+  }
+
+  if (run === null) {
+    runBar.append(textSpan('runbar__empty', 'Запусков пока нет — все шаги в ожидании'));
+  } else {
+    const counts = countByStatus(run);
+    const summary = STATUS_OPTIONS.filter((status) => counts[status] > 0)
+      .map((status) => `${STATUS_LABELS[status]}: ${counts[status]}`)
+      .join(' · ');
+
+    runBar.append(
+      icon(run.status),
+      textSpan('runbar__id', `Run ${run.id}`),
+      textSpan('runbar__status', STATUS_LABELS[run.status]),
+      textSpan('runbar__time', `запущен ${formatDateTime(run.startedAt)}`),
+      textSpan('runbar__counts', summary),
+    );
+  }
+
+  const problems = snapshot.problems.filter((problem) => problem.file === pipeline.file);
+
+  container.replaceChildren(top, description, meta, runBar);
+
+  if (problems.length > 0) {
+    container.append(renderProblems(problems));
+  }
+}
+
+function renderProblems(problems: Problem[]): HTMLElement {
+  const list = element('ul', 'problems');
+
+  for (const problem of problems) {
+    const item = element('li', `problems__item problems__item--${problem.level}`);
+
+    item.textContent = problem.message;
+    list.append(item);
+  }
+
+  return list;
+}
+
+function renderGraphArea(): void {
+  const container = byId('graph');
+  const pipeline = selectedPipeline();
+  const snapshot = state.snapshot;
+
+  if (pipeline === null || snapshot === null) {
+    graphSize = { width: 0, height: 0 };
+    container.replaceChildren(textSpan('empty-hint', 'Выберите пайплайн слева'));
+
+    return;
+  }
+
+  const agents = new Map(snapshot.agents.map((agent) => [agent.id, agent]));
+  const scrollLeft = container.scrollLeft;
+  const scrollTop = container.scrollTop;
+
+  graphSize = renderGraph(container, pipeline, agents, latestRun(snapshot, pipeline.id), state.selectedStepId, {
+    onSelectStep: (stepId) => {
+      void selectStep(stepId);
+    },
+  });
+
+  container.scrollLeft = scrollLeft;
+  container.scrollTop = scrollTop;
+  applyZoom();
+}
+
+function applyZoom(): void {
+  const sizer = document.querySelector<HTMLElement>('.graph__sizer');
+  const canvas = document.querySelector<HTMLElement>('.graph__canvas');
+  const label = document.getElementById('zoom-label');
+
+  if (sizer !== null && canvas !== null) {
+    canvas.style.transform = `scale(${zoom})`;
+    sizer.style.width = `${graphSize.width * zoom}px`;
+    sizer.style.height = `${graphSize.height * zoom}px`;
+  }
+
+  if (label !== null) {
+    label.textContent = `${Math.round(zoom * 100)}%`;
+  }
+}
+
+function setZoom(next: number): void {
+  zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+  applyZoom();
+}
+
+function initZoom(): void {
+  const controls = byId('zoom');
+  const graph = byId('graph');
+
+  controls.addEventListener('click', (event: MouseEvent) => {
+    const target = event.target;
+
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+
+    const action = target.closest('button')?.dataset.zoom;
+
+    if (action === 'in') {
+      setZoom(zoom + 0.1);
+    } else if (action === 'out') {
+      setZoom(zoom - 0.1);
+    } else if (action === 'reset') {
+      setZoom(1);
+    } else if (action === 'fit') {
+      setZoom((graph.clientWidth - 8) / Math.max(1, graphSize.width));
+    }
+  });
+
+  graph.addEventListener(
+    'wheel',
+    (event: WheelEvent) => {
+      if (!event.ctrlKey) {
+        return;
+      }
+
+      event.preventDefault();
+      setZoom(zoom * (event.deltaY < 0 ? 1.1 : 0.9));
+    },
+    { passive: false },
+  );
+}
+
+function initSideToggle(): void {
+  const button = byId('toggle-side');
+  const workspace = document.querySelector<HTMLElement>('.workspace');
+
+  if (workspace === null) {
+    return;
+  }
+
+  const apply = (): void => {
+    workspace.classList.toggle('is-side-closed', !sideOpen);
+    button.classList.toggle('is-active', sideOpen);
+  };
+
+  button.addEventListener('click', () => {
+    sideOpen = !sideOpen;
+    apply();
+  });
+
+  apply();
+}
+
+function renderInspector(): void {
+  const container = byId('inspector');
+  const step = selectedStep();
+  const pipeline = selectedPipeline();
+  const snapshot = state.snapshot;
+
+  if (step === null || pipeline === null || snapshot === null) {
+    container.hidden = true;
+    container.replaceChildren();
+
+    return;
+  }
+
+  const run = latestRun(snapshot, pipeline.id);
+  const stepState = run?.steps[step.id];
+  const agent = findAgent(step.agent);
+  const head = element('div', 'inspector__head');
+  const title = element('div', 'inspector__title');
+
+  title.append(icon(stepState?.status ?? 'queued'), textSpan('inspector__name', step.name));
+  head.append(title);
+
+  if (run !== null) {
+    const select = element('select', 'select');
+
+    for (const status of STATUS_OPTIONS) {
+      const option = element('option');
+
+      option.value = status;
+      option.textContent = STATUS_LABELS[status];
+      option.selected = status === (stepState?.status ?? 'queued');
+      select.append(option);
+    }
+
+    select.title = 'Статус шага (вручную)';
+    select.addEventListener('change', () => {
+      void handleStatusChange(step.id, select.value as StepStatus);
+    });
+    head.append(select);
+  }
+
+  const rows = element('div', 'inspector__rows');
+
+  if (step.type === 'gate') {
+    rows.append(inspectorRow('Исполнитель', 'Человек — шаг ждёт подтверждения'));
+  } else if (agent === null) {
+    rows.append(inspectorRow('Агент', `${step.agent ?? 'не указан'} — профиль не найден`));
+  } else {
+    const dot = element('i', 'agent__dot');
+    const value = element('span', 'inspector__value');
+
+    dot.style.background = TIER_COLORS[agent.model] ?? '#8b949e';
+    value.append(dot, document.createTextNode(`${agent.name} (${agent.id}) · ${agent.model} · ${agent.role}`));
+    rows.append(inspectorRow('Агент', value));
+  }
+
+  if (stepState?.agent !== undefined && stepState.agent !== null && stepState.agent !== step.agent) {
+    rows.append(inspectorRow('Выполняет', stepState.agent));
+  }
+
+  if (step.skills.length > 0) {
+    rows.append(inspectorRow('Навыки', step.skills.join(', ')));
+  }
+
+  if (step.needs.length > 0) {
+    rows.append(inspectorRow('Зависит от', step.needs.join(', ')));
+  }
+
+  if (step.repo !== null) {
+    rows.append(inspectorRow('Репозиторий', step.repo));
+  }
+
+  if (step.matrix.length > 0) {
+    rows.append(inspectorRow('Матрица', step.matrix.join(', ')));
+  }
+
+  if (stepState !== undefined && stepState.note.length > 0) {
+    rows.append(inspectorRow('Заметка', stepState.note));
+  }
+
+  container.hidden = false;
+  container.replaceChildren(head, rows);
+}
+
+function inspectorRow(label: string, value: string | HTMLElement): HTMLElement {
+  const row = element('div', 'inspector__row');
+  const valueNode = element('span', 'inspector__value');
+
+  if (typeof value === 'string') {
+    valueNode.textContent = value;
+  } else {
+    valueNode.append(value);
+  }
+
+  row.append(textSpan('inspector__label', label), valueNode);
+
+  return row;
+}
+
+function renderEditorHead(): void {
+  const container = byId('editor-head');
+
+  if (state.openFile === null) {
+    container.replaceChildren();
+
+    return;
+  }
+
+  const status = textSpan('editor-head__status', SAVE_STATUS_LABELS[saveStatus]);
+  const actions = element('div', 'editor-head__actions');
+  const modes = element('div', 'segmented');
+
+  status.id = 'save-status';
+  status.classList.add(`editor-head__status--${saveStatus}`);
+
+  if (externalChange) {
+    const reload = element('button', 'btn btn--small');
+
+    reload.type = 'button';
+    reload.textContent = 'Перезагрузить';
+    reload.addEventListener('click', () => {
+      if (state.openFile !== null) {
+        void discardAndReload(state.openFile);
+      }
+    });
+    actions.append(reload);
+  }
+
+  for (const item of EDITOR_MODES) {
+    const button = element('button', 'segmented__button');
+
+    button.type = 'button';
+    button.textContent = item.label;
+    button.classList.toggle('is-active', editor.getMode() === item.mode);
+    button.addEventListener('click', () => {
+      editor.setMode(item.mode);
+      renderEditorHead();
+    });
+    modes.append(button);
+  }
+
+  actions.append(modes);
+  container.replaceChildren(textSpan('editor-head__path', state.openFile), status, actions);
+}
+
+function setSaveStatus(status: SaveStatus): void {
+  saveStatus = status;
+
+  const node = document.getElementById('save-status');
+
+  if (node === null) {
+    return;
+  }
+
+  node.textContent = SAVE_STATUS_LABELS[status];
+  node.className = `editor-head__status editor-head__status--${status}`;
+}
+
+async function selectPipeline(id: string): Promise<void> {
+  state.selectedPipelineId = id;
+  state.selectedStepId = null;
+  window.history.replaceState(null, '', `?pipeline=${encodeURIComponent(id)}`);
+  renderAll();
+
+  const pipeline = selectedPipeline();
+
+  if (pipeline !== null) {
+    await openFile(pipeline.file);
+  }
+}
+
+async function selectStep(stepId: string | null): Promise<void> {
+  state.selectedStepId = stepId;
+
+  const pipeline = selectedPipeline();
+
+  if (pipeline !== null && stepId !== null && state.openFile !== pipeline.file) {
+    await openFile(pipeline.file);
+  }
+
+  renderAll();
+
+  if (stepId !== null && pipeline !== null && state.openFile === pipeline.file) {
+    editor.revealSection(stepId);
+  }
+}
+
+async function openFile(path: string): Promise<void> {
+  await flushSave();
+
+  try {
+    const file = await fetchFile(path);
+
+    state.openFile = file.path;
+    state.savedText = file.text;
+    externalChange = false;
+    editor.showFile(file.text);
+    setSaveStatus('saved');
+  } catch (error) {
+    notify(`Не удалось открыть ${path}: ${messageOf(error)}`, 'error');
+  }
+
+  renderAll();
+}
+
+async function discardAndReload(path: string): Promise<void> {
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+
+  const file = await fetchFile(path);
+
+  state.savedText = file.text;
+  externalChange = false;
+  editor.setText(file.text);
+  setSaveStatus('saved');
+  renderEditorHead();
+}
+
+async function reloadOpenFile(path: string): Promise<void> {
+  if (editor.getText() !== state.savedText) {
+    externalChange = true;
+    setSaveStatus('conflict');
+    renderEditorHead();
+
+    return;
+  }
+
+  const file = await fetchFile(path);
+
+  state.savedText = file.text;
+  editor.setText(file.text);
+}
+
+function handleEditorInput(): void {
+  setSaveStatus('saving');
+
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+  }
+
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    void persist();
+  }, SAVE_DELAY_MS);
+}
+
+function persist(): Promise<void> {
+  saveChain = saveChain.then(doPersist, doPersist);
+
+  return saveChain;
+}
+
+async function doPersist(): Promise<void> {
+  const path = state.openFile;
+  const text = editor.getText();
+
+  if (path === null || text === state.savedText) {
+    setSaveStatus('saved');
+
+    return;
+  }
+
+  try {
+    await saveFile(path, text, state.clientId);
+    state.savedText = text;
+    externalChange = false;
+    setSaveStatus('saved');
+  } catch (error) {
+    setSaveStatus('error');
+    notify(`Не удалось сохранить ${path}: ${messageOf(error)}`, 'error');
+  }
+}
+
+async function flushSave(): Promise<void> {
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+
+  await persist();
+}
+
+async function refreshState(): Promise<void> {
+  const snapshot = await fetchState();
+
+  state.snapshot = snapshot;
+
+  const selectionExists = snapshot.pipelines.some((pipeline) => pipeline.id === state.selectedPipelineId);
+
+  if (!selectionExists) {
+    const latest = snapshot.runs[0];
+    const fromRun = latest === undefined ? undefined : snapshot.pipelines.find((pipeline) => pipeline.id === latest.pipeline);
+
+    state.selectedPipelineId = (fromRun ?? snapshot.pipelines[0])?.id ?? null;
+    state.selectedStepId = null;
+  }
+
+  renderAll();
+}
+
+function scheduleRefresh(): void {
+  if (refreshTimer !== null) {
+    return;
+  }
+
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = null;
+    void refreshState().catch((error: unknown) => notify(`Ошибка обновления: ${messageOf(error)}`, 'error'));
+  }, REFRESH_DELAY_MS);
+}
+
+async function handleStartRun(): Promise<void> {
+  const pipeline = selectedPipeline();
+
+  if (pipeline === null) {
+    return;
+  }
+
+  try {
+    const run = await startRun(pipeline.id);
+
+    await refreshState();
+    notify(`Запуск создан: ${run.id}`);
+  } catch (error) {
+    notify(`Не удалось запустить: ${messageOf(error)}`, 'error');
+  }
+}
+
+async function handleStatusChange(stepId: string, status: StepStatus): Promise<void> {
+  const pipeline = selectedPipeline();
+
+  if (pipeline === null || state.snapshot === null) {
+    return;
+  }
+
+  const run = latestRun(state.snapshot, pipeline.id);
+
+  if (run === null) {
+    return;
+  }
+
+  try {
+    await updateStep(run.id, stepId, status);
+    await refreshState();
+  } catch (error) {
+    notify(`Не удалось обновить шаг: ${messageOf(error)}`, 'error');
+  }
+}
+
+function parseChange(data: string): ChangeEvent | null {
+  try {
+    const parsed: unknown = JSON.parse(data);
+
+    if (!isRecord(parsed) || typeof parsed.path !== 'string') {
+      return null;
+    }
+
+    return { path: parsed.path, origin: typeof parsed.origin === 'string' ? parsed.origin : null };
+  } catch {
+    return null;
+  }
+}
+
+function connectEvents(): void {
+  const source = new EventSource('/api/events');
+
+  source.onopen = (): void => {
+    state.connected = true;
+    renderLive();
+  };
+
+  source.onerror = (): void => {
+    state.connected = false;
+    renderLive();
+  };
+
+  source.onmessage = (event: MessageEvent<string>): void => {
+    const change = parseChange(event.data);
+
+    scheduleRefresh();
+
+    if (change !== null && change.path === state.openFile && change.origin !== state.clientId) {
+      void reloadOpenFile(change.path).catch((error: unknown) => notify(messageOf(error), 'error'));
+    }
+  };
+}
+
+function initSplitter(): void {
+  const splitter = byId('splitter');
+  const workspace = document.querySelector<HTMLElement>('.workspace');
+
+  if (workspace === null) {
+    return;
+  }
+
+  let dragging = false;
+
+  splitter.addEventListener('mousedown', (event: MouseEvent) => {
+    event.preventDefault();
+    dragging = true;
+    document.body.classList.add('is-resizing');
+  });
+
+  window.addEventListener('mousemove', (event: MouseEvent) => {
+    if (!dragging) {
+      return;
+    }
+
+    const width = Math.min(900, Math.max(360, window.innerWidth - event.clientX));
+
+    workspace.style.setProperty('--side-width', `${width}px`);
+  });
+
+  window.addEventListener('mouseup', () => {
+    dragging = false;
+    document.body.classList.remove('is-resizing');
+  });
+
+  splitter.addEventListener('dblclick', () => {
+    workspace.style.setProperty('--side-width', `${DEFAULT_SIDE_WIDTH}px`);
+  });
+}
+
+async function init(): Promise<void> {
+  editor = new Editor(
+    {
+      body: byId('editor-body'),
+      input: byId<HTMLTextAreaElement>('editor-input'),
+      preview: byId('editor-preview'),
+      empty: byId('editor-empty'),
+    },
+    handleEditorInput,
+  );
+
+  editor.showEmpty();
+  initSplitter();
+  initZoom();
+  initSideToggle();
+  connectEvents();
+
+  document.addEventListener('keydown', (event: KeyboardEvent) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      void flushSave();
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    void flushSave();
+  });
+
+  try {
+    await refreshState();
+
+    const pipeline = selectedPipeline();
+
+    if (pipeline !== null) {
+      await openFile(pipeline.file);
+    }
+  } catch (error) {
+    notify(`Не удалось загрузить проект: ${messageOf(error)}`, 'error');
+  }
+}
+
+void init();

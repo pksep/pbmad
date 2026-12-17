@@ -1,0 +1,91 @@
+export type StepType = 'agent' | 'gate';
+
+export type StepStatus =
+  | 'queued'
+  | 'in_progress'
+  | 'waiting'
+  | 'success'
+  | 'failure'
+  | 'skipped'
+  | 'cancelled';
+
+export type ModelTier = 'strong' | 'balanced' | 'cheap';
+
+export interface PipelineStep {
+  id: string;
+  name: string;
+  type: StepType;
+  agent: string | null;
+  needs: string[];
+  skills: string[];
+  matrix: string[];
+  repo: string | null;
+  description: string;
+}
+
+export interface Pipeline {
+  id: string;
+  name: string;
+  description: string;
+  when: string;
+  rules: string[];
+  steps: PipelineStep[];
+  file: string;
+}
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  model: ModelTier;
+  skills: string[];
+  file: string;
+}
+
+export interface RuleDoc {
+  id: string;
+  title: string;
+  scope: string;
+  file: string;
+}
+
+export interface RunStepState {
+  status: StepStatus;
+  agent: string | null;
+  note: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  matrix: Record<string, StepStatus>;
+}
+
+export interface Run {
+  id: string;
+  pipeline: string;
+  status: StepStatus;
+  startedAt: string;
+  updatedAt: string;
+  steps: Record<string, RunStepState>;
+}
+
+export interface Problem {
+  level: 'error' | 'warning';
+  file: string;
+  message: string;
+}
+
+export interface ProjectSnapshot {
+  name: string;
+  root: string;
+  dir: string;
+  repos: string[];
+  rules: RuleDoc[];
+  agents: AgentProfile[];
+  pipelines: Pipeline[];
+  runs: Run[];
+  problems: Problem[];
+}
+
+export interface ChangeEvent {
+  path: string;
+  origin: string | null;
+}

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PBMAD</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%2358a6ff'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="topbar__brand"><span class="logo"></span>PBMAD</div>
+        <div class="topbar__project" id="project-name"></div>
+        <div class="topbar__spacer"></div>
+        <div class="topbar__live" id="live"></div>
+        <button class="btn btn--small" id="toggle-side" type="button" title="Показать или скрыть редактор">Редактор</button>
+      </header>
+      <div class="workspace">
+        <nav class="sidebar" id="sidebar"></nav>
+        <main class="main">
+          <div class="main__header" id="pipeline-header"></div>
+          <div class="graph-wrap">
+            <div class="graph" id="graph"></div>
+            <div class="zoom" id="zoom">
+              <button type="button" data-zoom="out" title="Уменьшить">−</button>
+              <span id="zoom-label">100%</span>
+              <button type="button" data-zoom="in" title="Увеличить">+</button>
+              <button type="button" data-zoom="reset" title="Масштаб 100%">100%</button>
+              <button type="button" data-zoom="fit" title="Вписать по ширине">Вписать</button>
+            </div>
+          </div>
+        </main>
+        <div class="splitter" id="splitter" title="Потяните, чтобы изменить ширину панели"></div>
+        <aside class="side">
+          <div class="inspector" id="inspector" hidden></div>
+          <div class="editor-head" id="editor-head"></div>
+          <div class="editor-body" id="editor-body" data-mode="split" data-empty="true">
+            <textarea class="editor__input" id="editor-input" spellcheck="false"></textarea>
+            <div class="editor__preview markdown-body" id="editor-preview"></div>
+            <div class="editor__empty" id="editor-empty">Выберите пайплайн, правило или агента слева</div>
+          </div>
+        </aside>
+      </div>
+    </div>
+    <div class="toasts" id="toasts"></div>
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>

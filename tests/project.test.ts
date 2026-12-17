@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+
+import { findProjectDir, loadProject } from '../src/core/project.js';
+
+const AGENT = '---\nid: dev\nname: Разработчик\nmodel: strong\n---\n\nОписание.\n';
+
+function createProject(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'pbmad-project-'));
+  const dir = join(root, '.pbmad');
+
+  for (const [path, content] of Object.entries(files)) {
+    const file = join(dir, path);
+
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content, 'utf8');
+  }
+
+  return dir;
+}
+
+test('загружает правила, агентов и пайплайн без проблем', () => {
+  const dir = createProject({
+    'project.json': '{ "name": "demo", "repos": ["erp"] }',
+    'rules/org.md': '---\ntitle: Правила\n---\n\n# Правила\n',
+    'agents/dev.md': AGENT,
+    'pipelines/demo.md': [
+      '---',
+      'id: demo',
+      'name: Демо',
+      'when: тест',
+      'rules: [org]',
+      'steps:',
+      '  - id: build',
+      '    name: Сборка',
+      '    agent: dev',
+      '  - id: approve',
+      '    type: gate',
+      '    needs: [build]',
+      '---',
+      '',
+      '## build',
+      '',
+      'Собери.',
+      '',
+      '## approve',
+      '',
+      'Подтверди.',
+      '',
+    ].join('\n'),
+  });
+
+  const snapshot = loadProject(dir);
+
+  assert.equal(snapshot.name, 'demo');
+  assert.deepEqual(snapshot.repos, ['erp']);
+  assert.equal(snapshot.rules.length, 1);
+  assert.equal(snapshot.rules[0]?.title, 'Правила');
+  assert.equal(snapshot.agents[0]?.model, 'strong');
+  assert.equal(snapshot.pipelines.length, 1);
+  assert.equal(snapshot.pipelines[0]?.steps.length, 2);
+  assert.deepEqual(snapshot.problems, []);
+});
+
+test('сообщает о неизвестном агенте, неизвестной зависимости и отсутствующей секции', () => {
+  const dir = createProject({
+    'agents/dev.md': AGENT,
+    'pipelines/broken.md': [
+      '---',
+      'id: broken',
+      'steps:',
+      '  - id: one',
+      '    agent: nobody',
+      '    needs: [missing]',
+      '---',
+      '',
+      '## one',
+      '',
+    ].join('\n'),
+  });
+
+  const messages = loadProject(dir).problems.map((problem) => problem.message);
+
+  assert.ok(messages.some((message) => message.includes('неизвестного агента "nobody"')));
+  assert.ok(messages.some((message) => message.includes('неизвестного шага "missing"')));
+});
+
+test('обнаруживает цикл зависимостей', () => {
+  const dir = createProject({
+    'agents/dev.md': AGENT,
+    'pipelines/cycle.md': [
+      '---',
+      'id: cycle',
+      'steps:',
+      '  - id: a',
+      '    agent: dev',
+      '    needs: [b]',
+      '  - id: b',
+      '    agent: dev',
+      '    needs: [a]',
+      '---',
+      '',
+      '## a',
+      '',
+      '## b',
+      '',
+    ].join('\n'),
+  });
+
+  const problems = loadProject(dir).problems;
+
+  assert.ok(problems.some((problem) => problem.message.includes('цикл зависимостей')));
+});
+
+test('находит каталог .pbmad выше по дереву', () => {
+  const dir = createProject({ 'project.json': '{}' });
+  const nested = join(dir, 'rules', 'deep');
+
+  mkdirSync(nested, { recursive: true });
+
+  assert.equal(findProjectDir(nested), dir);
+  assert.equal(findProjectDir(tmpdir()), null);
+});

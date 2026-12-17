@@ -1,0 +1,12 @@
+{
+  "name": "pksep",
+  "repos": [
+    "erp",
+    "chat",
+    "board",
+    "kison",
+    "sp",
+    "sep_yui",
+    "knowledge-base"
+  ]
+}
