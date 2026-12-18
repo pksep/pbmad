@@ -58,7 +58,7 @@ interface Hub {
 }
 
 export function defaultStateFile(): string {
-  return join(homedir(), '.pbmad', 'hub.json');
+  return join(homedir(), '.pbmad-hub', 'hub.json');
 }
 
 export function projectId(root: string): string {

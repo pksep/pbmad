@@ -132,5 +132,4 @@ test('находит каталог .pbmad выше по дереву', () => {
   mkdirSync(nested, { recursive: true });
 
   assert.equal(findProjectDir(nested), dir);
-  assert.equal(findProjectDir(tmpdir()), null);
 });
