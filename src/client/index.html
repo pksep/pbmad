@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>PBMAD</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%2358a6ff'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/assets/fonts.css" />
     <link rel="stylesheet" href="/assets/styles.css" />
   </head>
   <body>
@@ -24,9 +25,8 @@
             <div class="graph" id="graph"></div>
             <div class="zoom" id="zoom">
               <button type="button" data-zoom="out" title="Уменьшить">−</button>
-              <span id="zoom-label">100%</span>
+              <button type="button" data-zoom="reset" id="zoom-label" title="Масштаб 100%">100%</button>
               <button type="button" data-zoom="in" title="Увеличить">+</button>
-              <button type="button" data-zoom="reset" title="Масштаб 100%">100%</button>
               <button type="button" data-zoom="fit" title="Вписать по ширине">Вписать</button>
             </div>
           </div>
@@ -38,7 +38,7 @@
           <div class="editor-body" id="editor-body" data-mode="split" data-empty="true">
             <textarea class="editor__input" id="editor-input" spellcheck="false"></textarea>
             <div class="editor__preview markdown-body" id="editor-preview"></div>
-            <div class="editor__empty" id="editor-empty">Выберите пайплайн, правило или агента слева</div>
+            <div class="editor__empty" id="editor-empty">Выберите файл</div>
           </div>
         </aside>
       </div>

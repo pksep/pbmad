@@ -3,7 +3,7 @@ import { element, formatDateTime, icon, textSpan } from './dom.js';
 import { Editor, type EditorMode } from './editor.js';
 import { renderGraph, type GraphSize } from './graph.js';
 import { STATUS_LABELS, TIER_COLORS } from './icons.js';
-import { STATUS_OPTIONS, countByStatus, latestRun } from './selectors.js';
+import { STATUS_OPTIONS, latestRun } from './selectors.js';
 import { renderSidebar } from './sidebar.js';
 import { isRecord } from '../shared/guards.js';
 import type { AgentProfile, ChangeEvent, Pipeline, PipelineStep, Problem, ProjectSnapshot, StepStatus } from '../shared/types.js';
@@ -112,8 +112,10 @@ function findAgent(id: string | null): AgentProfile | null {
 
 function renderAll(): void {
   const snapshot = state.snapshot;
+  const projectName = byId('project-name');
 
-  byId('project-name').textContent = snapshot === null ? '' : `${snapshot.name} · ${snapshot.dir}`;
+  projectName.textContent = snapshot === null ? '' : snapshot.name;
+  projectName.title = snapshot?.dir ?? '';
 
   renderSidebar(byId('sidebar'), snapshot, state.selectedPipelineId, state.openFile, {
     onSelectPipeline: (id) => {
@@ -135,7 +137,8 @@ function renderLive(): void {
   const live = byId('live');
 
   live.classList.toggle('is-online', state.connected);
-  live.replaceChildren(element('i'), textSpan('', state.connected ? 'обновления в реальном времени' : 'нет связи с сервером'));
+  live.replaceChildren(element('i'));
+  live.title = state.connected ? 'Обновления в реальном времени' : 'Нет связи с сервером';
 }
 
 function renderHeader(): void {
@@ -144,7 +147,7 @@ function renderHeader(): void {
   const snapshot = state.snapshot;
 
   if (pipeline === null || snapshot === null) {
-    container.replaceChildren(textSpan('empty-hint', 'Пайплайнов пока нет. Добавьте файл в .pbmad/pipelines.'));
+    container.replaceChildren(textSpan('empty-hint', 'Пайплайнов нет'));
 
     return;
   }
@@ -154,11 +157,11 @@ function renderHeader(): void {
   const title = element('div', 'pipeline__title');
   const heading = element('h1');
   const startButton = element('button', 'btn btn--primary');
-  const description = element('p', 'pipeline__description');
   const meta = element('div', 'pipeline__meta');
   const runBar = element('div', 'runbar');
 
   heading.textContent = pipeline.name;
+  heading.title = pipeline.when;
   title.append(icon(run?.status ?? 'queued'), heading);
   startButton.type = 'button';
   startButton.textContent = 'Запустить';
@@ -166,14 +169,6 @@ function renderHeader(): void {
     void handleStartRun();
   });
   top.append(title, startButton);
-  description.textContent = pipeline.description;
-
-  if (pipeline.when.length > 0) {
-    const when = element('span', 'meta-item');
-
-    when.append(textSpan('meta-item__label', 'Когда:'), textSpan('meta-item__value', pipeline.when));
-    meta.append(when);
-  }
 
   for (const ruleId of pipeline.rules) {
     const rule = snapshot.rules.find((item) => item.id === ruleId);
@@ -191,25 +186,23 @@ function renderHeader(): void {
   }
 
   if (run === null) {
-    runBar.append(textSpan('runbar__empty', 'Запусков пока нет — все шаги в ожидании'));
+    runBar.append(textSpan('runbar__empty', 'Запусков нет'));
   } else {
-    const counts = countByStatus(run);
-    const summary = STATUS_OPTIONS.filter((status) => counts[status] > 0)
-      .map((status) => `${STATUS_LABELS[status]}: ${counts[status]}`)
-      .join(' · ');
+    const states = Object.values(run.steps);
+    const done = states.filter((step) => step.status === 'success' || step.status === 'skipped').length;
 
+    runBar.title = `Запущен ${formatDateTime(run.startedAt)}`;
     runBar.append(
       icon(run.status),
-      textSpan('runbar__id', `Run ${run.id}`),
+      textSpan('runbar__id', run.id),
       textSpan('runbar__status', STATUS_LABELS[run.status]),
-      textSpan('runbar__time', `запущен ${formatDateTime(run.startedAt)}`),
-      textSpan('runbar__counts', summary),
+      textSpan('runbar__progress', `${done}/${states.length}`),
     );
   }
 
   const problems = snapshot.problems.filter((problem) => problem.file === pipeline.file);
 
-  container.replaceChildren(top, description, meta, runBar);
+  container.replaceChildren(top, meta, runBar);
 
   if (problems.length > 0) {
     container.append(renderProblems(problems));
@@ -236,7 +229,7 @@ function renderGraphArea(): void {
 
   if (pipeline === null || snapshot === null) {
     graphSize = { width: 0, height: 0 };
-    container.replaceChildren(textSpan('empty-hint', 'Выберите пайплайн слева'));
+    container.replaceChildren(textSpan('empty-hint', 'Выберите пайплайн'));
 
     return;
   }
@@ -388,7 +381,7 @@ function renderInspector(): void {
     const value = element('span', 'inspector__value');
 
     dot.style.background = TIER_COLORS[agent.model] ?? '#8b949e';
-    value.append(dot, document.createTextNode(`${agent.name} (${agent.id}) · ${agent.model} · ${agent.role}`));
+    value.append(dot, document.createTextNode(`${agent.name} · ${agent.model}`));
     rows.append(inspectorRow('Агент', value));
   }
 

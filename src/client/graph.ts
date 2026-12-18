@@ -128,7 +128,7 @@ function createStartNode(node: LayoutNode, run: Run | null): HTMLElement {
 
   name.textContent = 'Запрос';
   row.append(icon(run?.status ?? 'queued'), name);
-  card.append(row, createAgentRow(createPlainChip('маршрутизатор')));
+  card.append(row);
   root.append(card);
 
   return root;
@@ -213,7 +213,7 @@ function createAgentRow(chip: HTMLElement): HTMLElement {
 
 function createAgentChip(step: PipelineStep, agent: AgentProfile | null, isActual: boolean): HTMLElement {
   if (step.type === 'gate') {
-    const gate = createPlainChip('ручной гейт');
+    const gate = createPlainChip('гейт');
 
     gate.classList.add('agent--gate');
 

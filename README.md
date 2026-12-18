@@ -141,4 +141,4 @@ pnpm test        # тесты ядра: frontmatter, проект, раскла�
 pnpm build       # dist/cli.js и dist/public/
 ```
 
-Сервер и ядро — TypeScript без фреймворка (`src/core`, `src/server`, `src/cli.ts`). Клиент — TypeScript без фреймворка (`src/client`), собирается esbuild. Зависимости: `yaml` и `marked`.
+Сервер и ядро — TypeScript без фреймворка (`src/core`, `src/server`, `src/cli.ts`). Клиент — TypeScript без фреймворка (`src/client`), собирается esbuild. Зависимости: `yaml`, `marked` и шрифты IBM Plex из `@fontsource` (подключаются локально, без сети).

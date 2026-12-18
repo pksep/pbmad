@@ -31,10 +31,8 @@ export function renderSidebar(
   for (const pipeline of snapshot.pipelines) {
     const run = latestRun(snapshot, pipeline.id);
     const button = createButton(pipeline.id === selectedPipelineId);
-    const text = element('span', 'sidebar__text');
 
-    text.append(textSpan('sidebar__name', pipeline.name), textSpan('sidebar__meta', `${pipeline.steps.length} шагов`));
-    button.append(icon(run?.status ?? 'queued'), text);
+    button.append(icon(run?.status ?? 'queued'), textSpan('sidebar__name', pipeline.name));
     button.title = pipeline.when;
     button.addEventListener('click', () => callbacks.onSelectPipeline(pipeline.id));
     pipelines.list.append(wrap(button));
@@ -61,11 +59,10 @@ export function renderSidebar(
   for (const agent of snapshot.agents) {
     const button = createButton(agent.file === openFile);
     const dot = element('i', 'agent__dot');
-    const text = element('span', 'sidebar__text');
 
     dot.style.background = TIER_COLORS[agent.model] ?? '#8b949e';
-    text.append(textSpan('sidebar__name', agent.name), textSpan('sidebar__meta', `${agent.model} · ${agent.role}`));
-    button.append(dot, text);
+    button.append(dot, textSpan('sidebar__name', agent.name));
+    button.title = `${agent.model} · ${agent.role}`;
     button.addEventListener('click', () => callbacks.onSelectFile(agent.file));
     agents.list.append(wrap(button));
   }
