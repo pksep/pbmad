@@ -6,6 +6,8 @@
 
 ![Весь граф целиком](docs/screenshot-graph.png)
 
+![Агенты](docs/agents.png)
+
 ## Быстрый старт
 
 ```powershell
@@ -106,14 +108,17 @@ steps:
 ```markdown
 ---
 id: reviewer
-name: Ревьюер
+name: Капитан Смоллетт
 role: независимое ревью изменений
 model: strong            # strong | balanced | cheap
+avatar: smollett         # портрет из набора, см. ниже
 skills: [code-review, security]
 ---
 
 Ты проверяешь изменения независимо от исполнителя.
 ```
+
+Поле `avatar` — портрет из набора: `jim`, `livesey`, `trelawney`, `smollett`, `silver`, `ben-gunn`, `flint`, `bones`. Если его нет, рисуется случайный персонаж по `id`.
 
 ### Правило
 

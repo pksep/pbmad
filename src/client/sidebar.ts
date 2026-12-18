@@ -1,6 +1,6 @@
 import type { FileKind, ProjectSnapshot } from '../shared/types.js';
 import { ACTIVITY_KIND_LABELS, type AgentActivity } from './activities.js';
-import { agentAvatar } from './avatar.js';
+import { agentPortrait } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
 import { documentIcon, uiIcon } from './icons.js';
 import { latestRun } from './selectors.js';
@@ -76,7 +76,7 @@ export function renderSidebar(
     const meta = element('span', 'sidebar__meta');
     const dot = element('i', `activity activity--${activity.kind}`);
 
-    avatar.innerHTML = agentAvatar(agent.id);
+    avatar.innerHTML = agentPortrait(agent);
     meta.append(dot, textSpan('sidebar__activity', activity.text));
     text.append(textSpan('sidebar__name', agent.name), meta);
     button.append(avatar, text);

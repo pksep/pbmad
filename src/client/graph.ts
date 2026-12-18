@@ -1,7 +1,7 @@
 import { computeLayout, DEFAULT_LAYOUT_OPTIONS, type GraphLayout, type LayoutInput, type LayoutNode } from '../shared/layout.js';
 import type { AgentProfile, Pipeline, PipelineStep, Run, StepStatus } from '../shared/types.js';
 import { ACTIVITY_KIND_LABELS, type AgentActivity } from './activities.js';
-import { agentAvatar } from './avatar.js';
+import { agentPortrait } from './avatar.js';
 import { element, icon } from './dom.js';
 import { STATUS_LABELS } from './icons.js';
 
@@ -248,7 +248,7 @@ function createAgentChip(
   const name = element('span', 'agent__name');
   const tier = element('span', 'agent__tier');
 
-  avatar.innerHTML = agentAvatar(agent.id);
+  avatar.innerHTML = agentPortrait(agent);
   name.textContent = agent.name;
   tier.textContent = agent.model;
   chip.append(avatar, name, tier);

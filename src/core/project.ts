@@ -5,6 +5,7 @@ import { parseDocument } from './frontmatter.js';
 import { listRuns } from './runs.js';
 import { asBoolean, asRecordArray, asString, asStringArray } from './values.js';
 import { isRecord } from '../shared/guards.js';
+import { PORTRAIT_KEYS } from '../shared/portraits.js';
 import type {
   AgentProfile,
   ModelTier,
@@ -124,11 +125,18 @@ function loadAgents(dir: string, problems: Problem[]): AgentProfile[] {
 
     seen.add(id);
 
+    const avatar = asString(frontmatter.avatar);
+
+    if (avatar !== null && !PORTRAIT_KEYS.includes(avatar)) {
+      problems.push({ level: 'warning', file: relativePath, message: `неизвестный аватар "${avatar}"` });
+    }
+
     agents.push({
       id,
       name: asString(frontmatter.name) ?? id,
       role: asString(frontmatter.role) ?? '',
       model: MODEL_TIERS.includes(model as ModelTier) ? (model as ModelTier) : 'balanced',
+      avatar,
       skills: asStringArray(frontmatter.skills),
       file: relativePath,
     });

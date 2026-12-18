@@ -1,3 +1,6 @@
+import type { AgentProfile } from '../shared/types.js';
+import { portrait } from './portraits.js';
+
 export function hashOf(text: string): number {
   let hash = 2166136261;
 
@@ -90,7 +93,13 @@ const CHARACTERS: ReadonlyArray<(p: Palette) => string> = [robot, cat, human, al
 export function agentAvatar(id: string): string {
   const colors = palette(hashOf(id) % 360);
   const character = CHARACTERS[hashOf(`${id}#character`) % CHARACTERS.length] ?? robot;
-  const attributes = 'class="agent-avatar" viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"';
+  const attributes = 'class="agent-avatar" data-portrait="auto" viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"';
 
   return `<svg ${attributes}><rect width="40" height="40" rx="10" fill="${colors.background}"/>${character(colors)}</svg>`;
+}
+
+export function agentPortrait(agent: AgentProfile): string {
+  const custom = agent.avatar === null ? null : portrait(agent.avatar);
+
+  return custom ?? agentAvatar(agent.id);
 }

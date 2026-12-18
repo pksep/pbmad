@@ -45,6 +45,7 @@ export interface AgentProfile {
   name: string;
   role: string;
   model: ModelTier;
+  avatar: string | null;
   skills: string[];
   file: string;
 }

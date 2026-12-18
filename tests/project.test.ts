@@ -133,3 +133,16 @@ test('находит каталог .pbmad выше по дереву', () => {
 
   assert.equal(findProjectDir(nested), dir);
 });
+
+test('читает аватар агента и предупреждает о неизвестном', () => {
+  const dir = createProject({
+    'agents/known.md': '---\nid: known\nname: Джим Хокинс\navatar: jim\n---\n',
+    'agents/unknown.md': '---\nid: unknown\nname: Кто-то\navatar: pirate\n---\n',
+  });
+
+  const snapshot = loadProject(dir);
+
+  assert.equal(snapshot.agents.find((agent) => agent.id === 'known')?.avatar, 'jim');
+  assert.equal(snapshot.agents.find((agent) => agent.id === 'unknown')?.avatar, 'pirate');
+  assert.ok(snapshot.problems.some((problem) => problem.message.includes('неизвестный аватар "pirate"')));
+});
