@@ -3,7 +3,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 
 import { parseDocument } from './frontmatter.js';
 import { listRuns } from './runs.js';
-import { asRecordArray, asString, asStringArray } from './values.js';
+import { asBoolean, asRecordArray, asString, asStringArray } from './values.js';
 import { isRecord } from '../shared/guards.js';
 import type {
   AgentProfile,
@@ -207,10 +207,13 @@ function parseStep(value: Record<string, unknown>): PipelineStep | null {
     return null;
   }
 
+  const type = asString(value.type) === 'gate' ? 'gate' : 'agent';
+
   return {
     id,
     name: asString(value.name) ?? id,
-    type: asString(value.type) === 'gate' ? 'gate' : 'agent',
+    type,
+    blocking: type === 'gate' && asBoolean(value.blocking) !== false,
     agent: asString(value.agent),
     needs: asStringArray(value.needs),
     skills: asStringArray(value.skills),

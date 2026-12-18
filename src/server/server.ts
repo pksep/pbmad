@@ -1,14 +1,16 @@
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { extname, normalize, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { loadProject, toRelativePath } from '../core/project.js';
+import { CONFIG_DIR, findProjectDir, loadProject, toRelativePath } from '../core/project.js';
 import { createRun, isStepStatus, updateRunStep } from '../core/runs.js';
 import { asString } from '../core/values.js';
 import { isRecord } from '../shared/guards.js';
-import type { ChangeEvent, StepStatus } from '../shared/types.js';
+import type { ChangeEvent, ProjectInfo, StepStatus } from '../shared/types.js';
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const HEARTBEAT_MS = 15000;
@@ -25,29 +27,57 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 export interface ServerOptions {
-  dir: string;
   port: number;
   host?: string;
+  stateFile?: string | null;
 }
 
 export interface ServerHandle {
   url: string;
   port: number;
+  closed: Promise<void>;
+  projects: () => ProjectInfo[];
+  register: (root: string) => ProjectInfo;
   close: () => Promise<void>;
 }
 
-interface RequestContext {
-  dir: string;
+interface ProjectEntry {
+  info: ProjectInfo;
+  stopWatching: () => void;
+}
+
+interface Hub {
+  projects: Map<string, ProjectEntry>;
   clients: Set<ServerResponse>;
-  recentOrigins: Map<string, string>;
+  recentOrigins: Map<string, { clientId: string; timer: NodeJS.Timeout }>;
   port: () => number;
+  register: (root: string) => ProjectInfo;
+  unregister: (id: string) => boolean;
+  persist: (active: boolean) => void;
+  shutdown: () => void;
+}
+
+export function defaultStateFile(): string {
+  return join(homedir(), '.pbmad', 'hub.json');
+}
+
+export function projectId(root: string): string {
+  return createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 10);
 }
 
 export async function startServer(options: ServerOptions): Promise<ServerHandle> {
-  const dir = resolve(options.dir);
   const host = options.host ?? '127.0.0.1';
+  const stateFile = options.stateFile === undefined ? defaultStateFile() : options.stateFile;
+  const projects = new Map<string, ProjectEntry>();
   const clients = new Set<ServerResponse>();
-  const recentOrigins = new Map<string, string>();
+  const recentOrigins = new Map<string, { clientId: string; timer: NodeJS.Timeout }>();
+  let boundPort = options.port;
+  let closePromise: Promise<void> | null = null;
+  let resolveClosed: () => void = () => undefined;
+
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
 
   const broadcast = (event: ChangeEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
@@ -57,12 +87,76 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
     }
   };
 
-  const stopWatching = watchDirectory(dir, (path) => {
-    const origin = recentOrigins.get(path) ?? null;
+  const persist = (active: boolean): void => {
+    if (stateFile === null) {
+      return;
+    }
 
-    recentOrigins.delete(path);
-    broadcast({ path, origin });
-  });
+    const data = {
+      pid: active ? process.pid : null,
+      port: boundPort,
+      projects: [...projects.values()].map((entry) => entry.info.root),
+    };
+
+    mkdirSync(dirname(stateFile), { recursive: true });
+    writeFileSync(stateFile, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  };
+
+  const register = (root: string): ProjectInfo => {
+    const resolved = resolve(root);
+    const dir = basename(resolved) === CONFIG_DIR && existsSync(resolved) ? resolved : findProjectDir(resolved);
+
+    if (dir === null) {
+      throw new Error(`Каталог ${CONFIG_DIR} не найден рядом с ${root}`);
+    }
+
+    const projectRoot = resolve(dir, '..');
+    const id = projectId(projectRoot);
+    const existing = projects.get(id);
+
+    if (existing !== undefined) {
+      return existing.info;
+    }
+
+    const snapshot = loadProject(dir);
+    const entry: ProjectEntry = {
+      info: { id, name: snapshot.name, root: projectRoot, dir },
+      stopWatching: watchDirectory(dir, (path) => {
+        const key = `${id}:${path}`;
+        const origin = recentOrigins.get(key)?.clientId ?? null;
+
+        recentOrigins.delete(key);
+        broadcast({ project: id, path, origin });
+      }),
+    };
+
+    projects.set(id, entry);
+    persist(true);
+
+    return entry.info;
+  };
+
+  const unregister = (id: string): boolean => {
+    const entry = projects.get(id);
+
+    if (entry === undefined) {
+      return false;
+    }
+
+    entry.stopWatching();
+    projects.delete(id);
+    persist(true);
+
+    return true;
+  };
+
+  for (const root of readStateRoots(stateFile)) {
+    try {
+      register(root);
+    } catch {
+      // Проект исчез с диска — не восстанавливаем его.
+    }
+  }
 
   const heartbeat = setInterval(() => {
     for (const client of clients) {
@@ -72,10 +166,53 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
 
   heartbeat.unref();
 
-  const context: RequestContext = { dir, clients, recentOrigins, port: () => boundPort };
+  const close = (): Promise<void> => {
+    closePromise ??= new Promise<void>((resolveClose, rejectClose) => {
+      clearInterval(heartbeat);
+
+      for (const entry of projects.values()) {
+        entry.stopWatching();
+      }
+
+      for (const recent of recentOrigins.values()) {
+        clearTimeout(recent.timer);
+      }
+
+      for (const client of clients) {
+        client.end();
+      }
+
+      persist(false);
+      server.closeAllConnections();
+      server.close((error) => {
+        resolveClosed();
+
+        if (error === undefined) {
+          resolveClose();
+        } else {
+          rejectClose(error);
+        }
+      });
+    });
+
+    return closePromise;
+  };
+
+  const hub: Hub = {
+    projects,
+    clients,
+    recentOrigins,
+    port: () => boundPort,
+    register,
+    unregister,
+    persist,
+    shutdown: () => {
+      void close();
+    },
+  };
 
   const server = createServer((request, response) => {
-    handleRequest(request, response, context).catch((error: unknown) => {
+    handleRequest(request, response, hub).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
 
       if (!response.headersSent) {
@@ -86,85 +223,139 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
     });
   });
 
-  let boundPort = await listen(server, options.port, host);
+  boundPort = await listen(server, options.port, host);
+  persist(true);
 
   return {
     url: `http://${host}:${boundPort}/`,
     port: boundPort,
-    close: () =>
-      new Promise<void>((resolveClose, rejectClose) => {
-        clearInterval(heartbeat);
-        stopWatching();
-
-        for (const client of clients) {
-          client.end();
-        }
-
-        server.closeAllConnections();
-        server.close((error) => (error === undefined ? resolveClose() : rejectClose(error)));
-      }),
+    closed,
+    projects: () => [...projects.values()].map((entry) => entry.info),
+    register,
+    close,
   };
 }
 
-async function handleRequest(
-  request: IncomingMessage,
-  response: ServerResponse,
-  context: RequestContext,
-): Promise<void> {
+async function handleRequest(request: IncomingMessage, response: ServerResponse, hub: Hub): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost');
   const method = request.method ?? 'GET';
   const path = url.pathname;
 
+  if (method === 'GET' && path === '/api/hub') {
+    sendJson(response, 200, { pbmad: true, pid: process.pid, port: hub.port(), projects: projectList(hub) });
+
+    return;
+  }
+
+  if (method === 'GET' && path === '/api/projects') {
+    sendJson(response, 200, { projects: projectList(hub) });
+
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/projects') {
+    await handleProjectAdd(request, response, hub);
+
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/projects/remove') {
+    await handleProjectRemove(request, response, hub);
+
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/hub/shutdown') {
+    if (!isAllowedOrigin(request, hub.port())) {
+      sendJson(response, 403, { error: 'Запрос с чужого источника' });
+
+      return;
+    }
+
+    sendJson(response, 202, { ok: true });
+    hub.shutdown();
+
+    return;
+  }
+
   if (method === 'GET' && path === '/api/state') {
-    sendJson(response, 200, loadProject(context.dir));
+    const entry = requireProject(hub, url.searchParams.get('project'));
+
+    if (entry === null) {
+      sendJson(response, 404, { error: 'Проект не найден' });
+
+      return;
+    }
+
+    const snapshot = loadProject(entry.info.dir);
+
+    entry.info.name = snapshot.name;
+    sendJson(response, 200, snapshot);
 
     return;
   }
 
   if (method === 'GET' && path === '/api/file') {
-    await handleReadFile(url.searchParams.get('path') ?? '', context, response);
+    const entry = requireProject(hub, url.searchParams.get('project'));
+
+    if (entry === null) {
+      sendJson(response, 404, { error: 'Проект не найден' });
+
+      return;
+    }
+
+    await handleReadFile(entry, url.searchParams.get('path') ?? '', response);
 
     return;
   }
 
   if (method === 'PUT' && path === '/api/file') {
-    if (!isAllowedOrigin(request, context.port())) {
+    if (!isAllowedOrigin(request, hub.port())) {
       sendJson(response, 403, { error: 'Запрос с чужого источника' });
 
       return;
     }
 
-    await handleWriteFile(request, context, response);
+    const body = await readJsonBody(request);
+    const entry = requireProject(hub, asString(body.project));
+
+    if (entry === null) {
+      sendJson(response, 404, { error: 'Проект не найден' });
+
+      return;
+    }
+
+    await handleWriteFile(entry, body, hub, response);
 
     return;
   }
 
   if (method === 'GET' && path === '/api/events') {
-    openEventStream(request, response, context);
+    openEventStream(request, response, hub);
 
     return;
   }
 
   if (method === 'POST' && path === '/api/runs/start') {
-    if (!isAllowedOrigin(request, context.port())) {
+    if (!isAllowedOrigin(request, hub.port())) {
       sendJson(response, 403, { error: 'Запрос с чужого источника' });
 
       return;
     }
 
-    await handleRunStart(request, context, response);
+    await handleRunStart(request, response, hub);
 
     return;
   }
 
   if (method === 'POST' && path === '/api/runs/step') {
-    if (!isAllowedOrigin(request, context.port())) {
+    if (!isAllowedOrigin(request, hub.port())) {
       sendJson(response, 403, { error: 'Запрос с чужого источника' });
 
       return;
     }
 
-    await handleRunStep(request, context, response);
+    await handleRunStep(request, response, hub);
 
     return;
   }
@@ -178,8 +369,52 @@ async function handleRequest(
   sendJson(response, 404, { error: 'Не найдено' });
 }
 
-async function handleReadFile(relativePath: string, context: RequestContext, response: ServerResponse): Promise<void> {
-  const file = resolveInside(context.dir, relativePath);
+async function handleProjectAdd(request: IncomingMessage, response: ServerResponse, hub: Hub): Promise<void> {
+  if (!isAllowedOrigin(request, hub.port())) {
+    sendJson(response, 403, { error: 'Запрос с чужого источника' });
+
+    return;
+  }
+
+  const body = await readJsonBody(request);
+  const root = asString(body.root);
+
+  if (root === null) {
+    sendJson(response, 400, { error: 'Ожидается root' });
+
+    return;
+  }
+
+  try {
+    const project = hub.register(root);
+
+    sendJson(response, 201, { project, projects: projectList(hub) });
+  } catch (error) {
+    sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+async function handleProjectRemove(request: IncomingMessage, response: ServerResponse, hub: Hub): Promise<void> {
+  if (!isAllowedOrigin(request, hub.port())) {
+    sendJson(response, 403, { error: 'Запрос с чужого источника' });
+
+    return;
+  }
+
+  const body = await readJsonBody(request);
+  const id = asString(body.project);
+
+  if (id === null || !hub.unregister(id)) {
+    sendJson(response, 404, { error: 'Проект не найден' });
+
+    return;
+  }
+
+  sendJson(response, 200, { projects: projectList(hub) });
+}
+
+async function handleReadFile(entry: ProjectEntry, relativePath: string, response: ServerResponse): Promise<void> {
+  const file = resolveInside(entry.info.dir, relativePath);
 
   if (file === null || !existsSync(file)) {
     sendJson(response, 404, { error: 'Файл не найден' });
@@ -189,19 +424,19 @@ async function handleReadFile(relativePath: string, context: RequestContext, res
 
   const text = await readFile(file, 'utf8');
 
-  sendJson(response, 200, { path: toRelativePath(context.dir, file), text });
+  sendJson(response, 200, { path: toRelativePath(entry.info.dir, file), text });
 }
 
 async function handleWriteFile(
-  request: IncomingMessage,
-  context: RequestContext,
+  entry: ProjectEntry,
+  body: Record<string, unknown>,
+  hub: Hub,
   response: ServerResponse,
 ): Promise<void> {
-  const body = await readJsonBody(request);
   const relativePath = asString(body.path) ?? '';
   const text = typeof body.text === 'string' ? body.text : null;
   const clientId = asString(body.clientId);
-  const file = resolveInside(context.dir, relativePath);
+  const file = resolveInside(entry.info.dir, relativePath);
 
   if (file === null || text === null) {
     sendJson(response, 400, { error: 'Ожидаются path и text' });
@@ -217,24 +452,30 @@ async function handleWriteFile(
 
   await writeFile(file, text, 'utf8');
 
-  const saved = toRelativePath(context.dir, file);
+  const saved = toRelativePath(entry.info.dir, file);
 
   if (clientId !== null) {
-    context.recentOrigins.set(saved, clientId);
+    const key = `${entry.info.id}:${saved}`;
+    const previous = hub.recentOrigins.get(key);
+
+    if (previous !== undefined) {
+      clearTimeout(previous.timer);
+    }
 
     const timer = setTimeout(() => {
-      if (context.recentOrigins.get(saved) === clientId) {
-        context.recentOrigins.delete(saved);
+      if (hub.recentOrigins.get(key)?.clientId === clientId) {
+        hub.recentOrigins.delete(key);
       }
     }, ORIGIN_MEMORY_MS);
 
     timer.unref();
+    hub.recentOrigins.set(key, { clientId, timer });
   }
 
   sendJson(response, 200, { path: saved });
 }
 
-function openEventStream(request: IncomingMessage, response: ServerResponse, context: RequestContext): void {
+function openEventStream(request: IncomingMessage, response: ServerResponse, hub: Hub): void {
   response.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -242,22 +483,25 @@ function openEventStream(request: IncomingMessage, response: ServerResponse, con
     'X-Accel-Buffering': 'no',
   });
   response.write(': connected\n\n');
-  context.clients.add(response);
+  hub.clients.add(response);
 
   request.on('close', () => {
-    context.clients.delete(response);
+    hub.clients.delete(response);
   });
 }
 
-async function handleRunStart(
-  request: IncomingMessage,
-  context: RequestContext,
-  response: ServerResponse,
-): Promise<void> {
+async function handleRunStart(request: IncomingMessage, response: ServerResponse, hub: Hub): Promise<void> {
   const body = await readJsonBody(request);
-  const pipelineId = asString(body.pipeline);
-  const snapshot = loadProject(context.dir);
-  const pipeline = snapshot.pipelines.find((item) => item.id === pipelineId);
+  const entry = requireProject(hub, asString(body.project));
+
+  if (entry === null) {
+    sendJson(response, 404, { error: 'Проект не найден' });
+
+    return;
+  }
+
+  const snapshot = loadProject(entry.info.dir);
+  const pipeline = snapshot.pipelines.find((item) => item.id === asString(body.pipeline));
 
   if (pipeline === undefined) {
     sendJson(response, 404, { error: 'Пайплайн не найден' });
@@ -265,20 +509,23 @@ async function handleRunStart(
     return;
   }
 
-  const run = createRun(context.dir, pipeline, asString(body.id) ?? undefined);
+  const run = createRun(entry.info.dir, pipeline, asString(body.id) ?? undefined);
 
   sendJson(response, 201, run);
 }
 
-async function handleRunStep(
-  request: IncomingMessage,
-  context: RequestContext,
-  response: ServerResponse,
-): Promise<void> {
+async function handleRunStep(request: IncomingMessage, response: ServerResponse, hub: Hub): Promise<void> {
   const body = await readJsonBody(request);
+  const entry = requireProject(hub, asString(body.project));
   const runId = asString(body.runId);
   const stepId = asString(body.step);
   const status = body.status;
+
+  if (entry === null) {
+    sendJson(response, 404, { error: 'Проект не найден' });
+
+    return;
+  }
 
   if (runId === null || stepId === null || !isStepStatus(status)) {
     sendJson(response, 400, { error: 'Ожидаются runId, step и корректный status' });
@@ -287,7 +534,7 @@ async function handleRunStep(
   }
 
   try {
-    const run = updateRunStep(context.dir, runId, stepId, {
+    const run = updateRunStep(entry.info.dir, runId, stepId, {
       status,
       agent: asString(body.agent),
       note: asString(body.note) ?? undefined,
@@ -408,12 +655,46 @@ function listen(server: Server, port: number, host: string): Promise<number> {
       const candidate = port + offset;
 
       if (await tryPort(candidate)) {
-        return candidate;
+        const address = server.address();
+
+        return typeof address === 'object' && address !== null ? address.port : candidate;
       }
     }
 
     throw new Error(`Не удалось занять ни один порт из диапазона ${port}–${port + 19}`);
   })();
+}
+
+function projectList(hub: Hub): ProjectInfo[] {
+  return [...hub.projects.values()].map((entry) => entry.info);
+}
+
+function requireProject(hub: Hub, id: string | null): ProjectEntry | null {
+  if (id !== null) {
+    return hub.projects.get(id) ?? null;
+  }
+
+  const only = hub.projects.size === 1 ? [...hub.projects.values()][0] : undefined;
+
+  return only ?? null;
+}
+
+function readStateRoots(stateFile: string | null): string[] {
+  if (stateFile === null || !existsSync(stateFile)) {
+    return [];
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(stateFile, 'utf8'));
+
+    if (!isRecord(parsed) || !Array.isArray(parsed.projects)) {
+      return [];
+    }
+
+    return parsed.projects.filter((item): item is string => typeof item === 'string');
+  } catch {
+    return [];
+  }
 }
 
 function resolveInside(dir: string, relativePath: string): string | null {

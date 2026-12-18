@@ -1,4 +1,4 @@
-import { fetchFile, fetchState, saveFile, startRun, updateStep } from './api.js';
+import { fetchFile, fetchProjects, fetchState, removeProject, saveFile, startRun, updateStep } from './api.js';
 import { element, formatDateTime, icon, textSpan } from './dom.js';
 import { Editor, type EditorMode } from './editor.js';
 import { renderGraph, type GraphSize } from './graph.js';
@@ -6,11 +6,22 @@ import { STATUS_LABELS, TIER_COLORS } from './icons.js';
 import { STATUS_OPTIONS, latestRun } from './selectors.js';
 import { renderSidebar } from './sidebar.js';
 import { isRecord } from '../shared/guards.js';
-import type { AgentProfile, ChangeEvent, Pipeline, PipelineStep, Problem, ProjectSnapshot, StepStatus } from '../shared/types.js';
+import type {
+  AgentProfile,
+  ChangeEvent,
+  Pipeline,
+  PipelineStep,
+  Problem,
+  ProjectInfo,
+  ProjectSnapshot,
+  StepStatus,
+} from '../shared/types.js';
 
 type SaveStatus = 'saved' | 'saving' | 'error' | 'conflict';
 
 interface AppState {
+  projects: ProjectInfo[];
+  projectId: string | null;
   snapshot: ProjectSnapshot | null;
   selectedPipelineId: string | null;
   selectedStepId: string | null;
@@ -18,6 +29,12 @@ interface AppState {
   savedText: string;
   clientId: string;
   connected: boolean;
+}
+
+interface ProjectMemory {
+  pipelineId: string | null;
+  stepId: string | null;
+  openFile: string | null;
 }
 
 const SAVE_DELAY_MS = 350;
@@ -41,14 +58,18 @@ const EDITOR_MODES: ReadonlyArray<{ mode: EditorMode; label: string }> = [
 ];
 
 const state: AppState = {
+  projects: [],
+  projectId: null,
   snapshot: null,
-  selectedPipelineId: new URLSearchParams(window.location.search).get('pipeline'),
+  selectedPipelineId: null,
   selectedStepId: null,
   openFile: null,
   savedText: '',
   clientId: `web-${Math.random().toString(36).slice(2, 10)}`,
   connected: false,
 };
+
+const projectMemory = new Map<string, ProjectMemory>();
 
 let editor: Editor;
 let saveStatus: SaveStatus = 'saved';
@@ -110,27 +131,83 @@ function findAgent(id: string | null): AgentProfile | null {
   return state.snapshot.agents.find((agent) => agent.id === id) ?? null;
 }
 
+function remember(): void {
+  if (state.projectId === null) {
+    return;
+  }
+
+  projectMemory.set(state.projectId, {
+    pipelineId: state.selectedPipelineId,
+    stepId: state.selectedStepId,
+    openFile: state.openFile,
+  });
+}
+
+function updateUrl(): void {
+  const params = new URLSearchParams();
+
+  if (state.projectId !== null) {
+    params.set('project', state.projectId);
+  }
+
+  if (state.selectedPipelineId !== null) {
+    params.set('pipeline', state.selectedPipelineId);
+  }
+
+  window.history.replaceState(null, '', `?${params.toString()}`);
+}
+
+function statusLabel(status: StepStatus, step: PipelineStep): string {
+  if (status === 'waiting' && step.type === 'gate' && !step.blocking) {
+    return 'на проверке';
+  }
+
+  return STATUS_LABELS[status];
+}
+
 function renderAll(): void {
   const snapshot = state.snapshot;
-  const projectName = byId('project-name');
 
-  projectName.textContent = snapshot === null ? '' : snapshot.name;
-  projectName.title = snapshot?.dir ?? '';
+  renderProjectSwitch();
 
-  renderSidebar(byId('sidebar'), snapshot, state.selectedPipelineId, state.openFile, {
-    onSelectPipeline: (id) => {
-      void selectPipeline(id);
-    },
-    onSelectFile: (file) => {
-      void openFile(file);
-    },
-  });
+  if (snapshot === null) {
+    byId('sidebar').replaceChildren(textSpan('sidebar__hint', state.projects.length === 0 ? 'Нет проектов' : 'Загрузка…'));
+  } else {
+    renderSidebar(byId('sidebar'), snapshot, state.selectedPipelineId, state.openFile, {
+      onSelectPipeline: (id) => {
+        void selectPipeline(id);
+      },
+      onSelectFile: (file) => {
+        void openFile(file);
+      },
+    });
+  }
 
   renderHeader();
   renderGraphArea();
   renderInspector();
   renderEditorHead();
   renderLive();
+}
+
+function renderProjectSwitch(): void {
+  const select = byId<HTMLSelectElement>('project-switch');
+  const close = byId('project-close');
+
+  select.replaceChildren();
+
+  for (const project of state.projects) {
+    const option = element('option');
+
+    option.value = project.id;
+    option.textContent = project.name;
+    option.selected = project.id === state.projectId;
+    select.append(option);
+  }
+
+  select.disabled = state.projects.length < 2;
+  select.title = state.snapshot?.dir ?? '';
+  close.hidden = state.projects.length < 2;
 }
 
 function renderLive(): void {
@@ -147,7 +224,7 @@ function renderHeader(): void {
   const snapshot = state.snapshot;
 
   if (pipeline === null || snapshot === null) {
-    container.replaceChildren(textSpan('empty-hint', 'Пайплайнов нет'));
+    container.replaceChildren(textSpan('empty-hint', snapshot === null ? 'Нет проектов' : 'Пайплайнов нет'));
 
     return;
   }
@@ -329,6 +406,18 @@ function initSideToggle(): void {
   apply();
 }
 
+function initProjectSwitch(): void {
+  const select = byId<HTMLSelectElement>('project-switch');
+
+  select.addEventListener('change', () => {
+    void switchProject(select.value);
+  });
+
+  byId('project-close').addEventListener('click', () => {
+    void closeProject();
+  });
+}
+
 function renderInspector(): void {
   const container = byId('inspector');
   const step = selectedStep();
@@ -358,7 +447,7 @@ function renderInspector(): void {
       const option = element('option');
 
       option.value = status;
-      option.textContent = STATUS_LABELS[status];
+      option.textContent = statusLabel(status, step);
       option.selected = status === (stepState?.status ?? 'queued');
       select.append(option);
     }
@@ -373,7 +462,7 @@ function renderInspector(): void {
   const rows = element('div', 'inspector__rows');
 
   if (step.type === 'gate') {
-    rows.append(inspectorRow('Исполнитель', 'Человек — шаг ждёт подтверждения'));
+    rows.append(inspectorRow('Гейт', step.blocking ? 'ждём человека' : 'без ожидания'));
   } else if (agent === null) {
     rows.append(inspectorRow('Агент', `${step.agent ?? 'не указан'} — профиль не найден`));
   } else {
@@ -487,10 +576,86 @@ function setSaveStatus(status: SaveStatus): void {
   node.className = `editor-head__status editor-head__status--${status}`;
 }
 
+async function loadProject(id: string): Promise<void> {
+  await flushSave();
+
+  const memory = projectMemory.get(id);
+  const snapshot = await fetchState(id);
+  const latest = snapshot.runs[0];
+  const fromRun = latest === undefined ? undefined : snapshot.pipelines.find((pipeline) => pipeline.id === latest.pipeline);
+  const wanted = memory?.pipelineId ?? new URLSearchParams(window.location.search).get('pipeline');
+  const exists = wanted !== null && snapshot.pipelines.some((pipeline) => pipeline.id === wanted);
+  const known = state.projects.find((project) => project.id === id);
+
+  if (known !== undefined) {
+    known.name = snapshot.name;
+  }
+
+  state.projectId = id;
+  state.snapshot = snapshot;
+  state.openFile = null;
+  state.savedText = '';
+  state.selectedPipelineId = exists ? wanted : (fromRun ?? snapshot.pipelines[0])?.id ?? null;
+  state.selectedStepId = memory?.stepId ?? null;
+  updateUrl();
+  renderAll();
+
+  const file = memory?.openFile ?? selectedPipeline()?.file ?? null;
+
+  if (file === null) {
+    editor.showEmpty();
+
+    return;
+  }
+
+  await openFile(file);
+}
+
+async function switchProject(id: string): Promise<void> {
+  if (id === state.projectId) {
+    return;
+  }
+
+  remember();
+  await loadProject(id);
+}
+
+async function closeProject(): Promise<void> {
+  const id = state.projectId;
+
+  if (id === null) {
+    return;
+  }
+
+  await flushSave();
+
+  state.projects = await removeProject(id);
+  projectMemory.delete(id);
+  state.projectId = null;
+
+  const next = state.projects[0];
+
+  if (next !== undefined) {
+    await loadProject(next.id);
+
+    return;
+  }
+
+  state.snapshot = null;
+  state.selectedPipelineId = null;
+  state.selectedStepId = null;
+  state.openFile = null;
+  state.savedText = '';
+  editor.showEmpty();
+  updateUrl();
+  renderAll();
+}
+
 async function selectPipeline(id: string): Promise<void> {
   state.selectedPipelineId = id;
   state.selectedStepId = null;
-  window.history.replaceState(null, '', `?pipeline=${encodeURIComponent(id)}`);
+  remember();
+  updateUrl();
   renderAll();
 
   const pipeline = selectedPipeline();
@@ -509,6 +674,7 @@ async function selectStep(stepId: string | null): Promise<void> {
     await openFile(pipeline.file);
   }
 
+  remember();
   renderAll();
 
   if (stepId !== null && pipeline !== null && state.openFile === pipeline.file) {
@@ -519,8 +685,14 @@ async function selectStep(stepId: string | null): Promise<void> {
 async function openFile(path: string): Promise<void> {
   await flushSave();
 
+  const projectId = state.projectId;
+
+  if (projectId === null) {
+    return;
+  }
+
   try {
-    const file = await fetchFile(path);
+    const file = await fetchFile(projectId, path);
 
     state.openFile = file.path;
     state.savedText = file.text;
@@ -528,9 +700,13 @@ async function openFile(path: string): Promise<void> {
     editor.showFile(file.text);
     setSaveStatus('saved');
   } catch (error) {
+    state.openFile = null;
+    state.savedText = '';
+    editor.showEmpty();
     notify(`Не удалось открыть ${path}: ${messageOf(error)}`, 'error');
   }
 
+  remember();
   renderAll();
 }
 
@@ -540,7 +716,13 @@ async function discardAndReload(path: string): Promise<void> {
     saveTimer = null;
   }
 
-  const file = await fetchFile(path);
+  const projectId = state.projectId;
+
+  if (projectId === null) {
+    return;
+  }
+
+  const file = await fetchFile(projectId, path);
 
   state.savedText = file.text;
   externalChange = false;
@@ -550,6 +732,12 @@ async function discardAndReload(path: string): Promise<void> {
 }
 
 async function reloadOpenFile(path: string): Promise<void> {
+  const projectId = state.projectId;
+
+  if (projectId === null) {
+    return;
+  }
+
   if (editor.getText() !== state.savedText) {
     externalChange = true;
     setSaveStatus('conflict');
@@ -558,7 +746,7 @@ async function reloadOpenFile(path: string): Promise<void> {
     return;
   }
 
-  const file = await fetchFile(path);
+  const file = await fetchFile(projectId, path);
 
   state.savedText = file.text;
   editor.setText(file.text);
@@ -584,17 +772,18 @@ function persist(): Promise<void> {
 }
 
 async function doPersist(): Promise<void> {
+  const projectId = state.projectId;
   const path = state.openFile;
   const text = editor.getText();
 
-  if (path === null || text === state.savedText) {
+  if (projectId === null || path === null || text === state.savedText) {
     setSaveStatus('saved');
 
     return;
   }
 
   try {
-    await saveFile(path, text, state.clientId);
+    await saveFile(projectId, path, text, state.clientId);
     state.savedText = text;
     externalChange = false;
     setSaveStatus('saved');
@@ -614,7 +803,17 @@ async function flushSave(): Promise<void> {
 }
 
 async function refreshState(): Promise<void> {
-  const snapshot = await fetchState();
+  const projectId = state.projectId;
+
+  if (projectId === null) {
+    return;
+  }
+
+  const snapshot = await fetchState(projectId);
+
+  if (projectId !== state.projectId) {
+    return;
+  }
 
   state.snapshot = snapshot;
 
@@ -626,6 +825,7 @@ async function refreshState(): Promise<void> {
 
     state.selectedPipelineId = (fromRun ?? snapshot.pipelines[0])?.id ?? null;
     state.selectedStepId = null;
+    updateUrl();
   }
 
   renderAll();
@@ -644,13 +844,14 @@ function scheduleRefresh(): void {
 
 async function handleStartRun(): Promise<void> {
   const pipeline = selectedPipeline();
+  const projectId = state.projectId;
 
-  if (pipeline === null) {
+  if (pipeline === null || projectId === null) {
     return;
   }
 
   try {
-    const run = await startRun(pipeline.id);
+    const run = await startRun(projectId, pipeline.id);
 
     await refreshState();
     notify(`Запуск создан: ${run.id}`);
@@ -661,8 +862,9 @@ async function handleStartRun(): Promise<void> {
 
 async function handleStatusChange(stepId: string, status: StepStatus): Promise<void> {
   const pipeline = selectedPipeline();
+  const projectId = state.projectId;
 
-  if (pipeline === null || state.snapshot === null) {
+  if (pipeline === null || projectId === null || state.snapshot === null) {
     return;
   }
 
@@ -673,7 +875,7 @@ async function handleStatusChange(stepId: string, status: StepStatus): Promise<v
   }
 
   try {
-    await updateStep(run.id, stepId, status);
+    await updateStep(projectId, run.id, stepId, status);
     await refreshState();
   } catch (error) {
     notify(`Не удалось обновить шаг: ${messageOf(error)}`, 'error');
@@ -684,11 +886,15 @@ function parseChange(data: string): ChangeEvent | null {
   try {
     const parsed: unknown = JSON.parse(data);
 
-    if (!isRecord(parsed) || typeof parsed.path !== 'string') {
+    if (!isRecord(parsed) || typeof parsed.project !== 'string' || typeof parsed.path !== 'string') {
       return null;
     }
 
-    return { path: parsed.path, origin: typeof parsed.origin === 'string' ? parsed.origin : null };
+    return {
+      project: parsed.project,
+      path: parsed.path,
+      origin: typeof parsed.origin === 'string' ? parsed.origin : null,
+    };
   } catch {
     return null;
   }
@@ -710,9 +916,13 @@ function connectEvents(): void {
   source.onmessage = (event: MessageEvent<string>): void => {
     const change = parseChange(event.data);
 
+    if (change === null || change.project !== state.projectId) {
+      return;
+    }
+
     scheduleRefresh();
 
-    if (change !== null && change.path === state.openFile && change.origin !== state.clientId) {
+    if (change.path === state.openFile && change.origin !== state.clientId) {
       void reloadOpenFile(change.path).catch((error: unknown) => notify(messageOf(error), 'error'));
     }
   };
@@ -769,6 +979,7 @@ async function init(): Promise<void> {
   initSplitter();
   initZoom();
   initSideToggle();
+  initProjectSwitch();
   connectEvents();
 
   document.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -783,15 +994,20 @@ async function init(): Promise<void> {
   });
 
   try {
-    await refreshState();
+    state.projects = await fetchProjects();
 
-    const pipeline = selectedPipeline();
+    const wanted = new URLSearchParams(window.location.search).get('project');
+    const initial = state.projects.find((project) => project.id === wanted) ?? state.projects[0];
 
-    if (pipeline !== null) {
-      await openFile(pipeline.file);
+    if (initial === undefined) {
+      renderAll();
+
+      return;
     }
+
+    await loadProject(initial.id);
   } catch (error) {
-    notify(`Не удалось загрузить проект: ${messageOf(error)}`, 'error');
+    notify(`Не удалось загрузить проекты: ${messageOf(error)}`, 'error');
   }
 }
 

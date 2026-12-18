@@ -40,6 +40,10 @@ test('загружает правила, агентов и пайплайн бе
       '  - id: approve',
       '    type: gate',
       '    needs: [build]',
+      '  - id: review',
+      '    type: gate',
+      '    blocking: false',
+      '    needs: [build]',
       '---',
       '',
       '## build',
@@ -49,6 +53,10 @@ test('загружает правила, агентов и пайплайн бе
       '## approve',
       '',
       'Подтверди.',
+      '',
+      '## review',
+      '',
+      'Покажи.',
       '',
     ].join('\n'),
   });
@@ -61,7 +69,9 @@ test('загружает правила, агентов и пайплайн бе
   assert.equal(snapshot.rules[0]?.title, 'Правила');
   assert.equal(snapshot.agents[0]?.model, 'strong');
   assert.equal(snapshot.pipelines.length, 1);
-  assert.equal(snapshot.pipelines[0]?.steps.length, 2);
+  assert.equal(snapshot.pipelines[0]?.steps.length, 3);
+  assert.equal(snapshot.pipelines[0]?.steps[1]?.blocking, true);
+  assert.equal(snapshot.pipelines[0]?.steps[2]?.blocking, false);
   assert.deepEqual(snapshot.problems, []);
 });
 

@@ -15,6 +15,7 @@ export interface PipelineStep {
   id: string;
   name: string;
   type: StepType;
+  blocking: boolean;
   agent: string | null;
   needs: string[];
   skills: string[];
@@ -73,6 +74,13 @@ export interface Problem {
   message: string;
 }
 
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  root: string;
+  dir: string;
+}
+
 export interface ProjectSnapshot {
   name: string;
   root: string;
@@ -86,6 +94,7 @@ export interface ProjectSnapshot {
 }
 
 export interface ChangeEvent {
+  project: string;
   path: string;
   origin: string | null;
 }

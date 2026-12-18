@@ -150,6 +150,7 @@ function createStepNode(
 
   root.classList.toggle('node--tabbed', step.matrix.length > 0);
   root.classList.toggle('node--gate', step.type === 'gate');
+  root.classList.toggle('node--gate-async', step.type === 'gate' && !step.blocking);
   root.classList.toggle('node--selected', step.id === selectedStepId);
   root.dataset.step = step.id;
 
@@ -178,6 +179,10 @@ function createStepNode(
   }
 
   const details = [STATUS_LABELS[status]];
+
+  if (step.type === 'gate') {
+    details.push(step.blocking ? 'Ждём человека, работа стоит' : 'Отдали на проверку, работа продолжается');
+  }
 
   if (step.description.length > 0) {
     details.push(step.description);
@@ -213,9 +218,9 @@ function createAgentRow(chip: HTMLElement): HTMLElement {
 
 function createAgentChip(step: PipelineStep, agent: AgentProfile | null, isActual: boolean): HTMLElement {
   if (step.type === 'gate') {
-    const gate = createPlainChip('гейт');
+    const gate = createPlainChip(step.blocking ? 'гейт' : 'на проверке');
 
-    gate.classList.add('agent--gate');
+    gate.classList.add(step.blocking ? 'agent--gate' : 'agent--review');
 
     return gate;
   }

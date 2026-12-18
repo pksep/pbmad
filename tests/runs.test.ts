@@ -15,8 +15,8 @@ const PIPELINE: Pipeline = {
   rules: [],
   file: 'pipelines/demo.md',
   steps: [
-    { id: 'build', name: 'Сборка', type: 'agent', agent: 'dev', needs: [], skills: [], matrix: [], repo: null, description: '' },
-    { id: 'approve', name: 'Подтверждение', type: 'gate', agent: null, needs: ['build'], skills: [], matrix: [], repo: null, description: '' },
+    { id: 'build', name: 'Сборка', type: 'agent', blocking: false, agent: 'dev', needs: [], skills: [], matrix: [], repo: null, description: '' },
+    { id: 'approve', name: 'Подтверждение', type: 'gate', blocking: true, agent: null, needs: ['build'], skills: [], matrix: [], repo: null, description: '' },
   ],
 };
 

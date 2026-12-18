@@ -1,5 +1,5 @@
 import { isRecord } from '../shared/guards.js';
-import type { ProjectSnapshot, Run, StepStatus } from '../shared/types.js';
+import type { ProjectInfo, ProjectSnapshot, Run, StepStatus } from '../shared/types.js';
 
 export interface FileContent {
   path: string;
@@ -16,7 +16,10 @@ const STEP_STATUSES: readonly string[] = [
   'cancelled',
 ];
 
-async function readJson(response: Response): Promise<unknown> {
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+async function request(url: string, init?: RequestInit): Promise<unknown> {
+  const response = await fetch(url, init);
   const text = await response.text();
   let parsed: unknown = null;
 
@@ -35,8 +38,44 @@ async function readJson(response: Response): Promise<unknown> {
   return parsed;
 }
 
-export async function fetchState(): Promise<ProjectSnapshot> {
-  const data = await readJson(await fetch('/api/state'));
+export async function fetchProjects(): Promise<ProjectInfo[]> {
+  const data = await request('/api/projects');
+
+  if (!isRecord(data) || !Array.isArray(data.projects)) {
+    throw new Error('Некорректный ответ /api/projects');
+  }
+
+  const projects: unknown[] = data.projects;
+
+  if (!projects.every(isProjectInfo)) {
+    throw new Error('Некорректный ответ /api/projects');
+  }
+
+  return projects;
+}
+
+export async function removeProject(projectId: string): Promise<ProjectInfo[]> {
+  const data = await request('/api/projects/remove', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId }),
+  });
+
+  if (!isRecord(data) || !Array.isArray(data.projects)) {
+    throw new Error('Некорректный ответ /api/projects/remove');
+  }
+
+  const projects: unknown[] = data.projects;
+
+  if (!projects.every(isProjectInfo)) {
+    throw new Error('Некорректный ответ /api/projects/remove');
+  }
+
+  return projects;
+}
+
+export async function fetchState(projectId: string): Promise<ProjectSnapshot> {
+  const data = await request(`/api/state?project=${encodeURIComponent(projectId)}`);
 
   if (!isSnapshot(data)) {
     throw new Error('Некорректный ответ /api/state');
@@ -45,8 +84,8 @@ export async function fetchState(): Promise<ProjectSnapshot> {
   return data;
 }
 
-export async function fetchFile(path: string): Promise<FileContent> {
-  const data = await readJson(await fetch(`/api/file?path=${encodeURIComponent(path)}`));
+export async function fetchFile(projectId: string, path: string): Promise<FileContent> {
+  const data = await request(`/api/file?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`);
 
   if (!isRecord(data) || typeof data.path !== 'string' || typeof data.text !== 'string') {
     throw new Error('Некорректный ответ /api/file');
@@ -55,36 +94,30 @@ export async function fetchFile(path: string): Promise<FileContent> {
   return { path: data.path, text: data.text };
 }
 
-export async function saveFile(path: string, text: string, clientId: string): Promise<void> {
-  await readJson(
-    await fetch('/api/file', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path, text, clientId }),
-    }),
-  );
+export async function saveFile(projectId: string, path: string, text: string, clientId: string): Promise<void> {
+  await request('/api/file', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId, path, text, clientId }),
+  });
 }
 
-export async function startRun(pipelineId: string): Promise<Run> {
-  const data = await readJson(
-    await fetch('/api/runs/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pipeline: pipelineId }),
-    }),
-  );
+export async function startRun(projectId: string, pipelineId: string): Promise<Run> {
+  const data = await request('/api/runs/start', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId, pipeline: pipelineId }),
+  });
 
   return expectRun(data);
 }
 
-export async function updateStep(runId: string, stepId: string, status: StepStatus): Promise<Run> {
-  const data = await readJson(
-    await fetch('/api/runs/step', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ runId, step: stepId, status }),
-    }),
-  );
+export async function updateStep(projectId: string, runId: string, stepId: string, status: StepStatus): Promise<Run> {
+  const data = await request('/api/runs/step', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId, runId, step: stepId, status }),
+  });
 
   return expectRun(data);
 }
@@ -95,6 +128,16 @@ function expectRun(data: unknown): Run {
   }
 
   return data;
+}
+
+function isProjectInfo(value: unknown): value is ProjectInfo {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.root === 'string' &&
+    typeof value.dir === 'string'
+  );
 }
 
 function isSnapshot(data: unknown): data is ProjectSnapshot {
@@ -132,6 +175,7 @@ function isStep(value: unknown): boolean {
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
     (value.type === 'agent' || value.type === 'gate') &&
+    typeof value.blocking === 'boolean' &&
     (value.agent === null || typeof value.agent === 'string') &&
     Array.isArray(value.needs) &&
     Array.isArray(value.skills) &&

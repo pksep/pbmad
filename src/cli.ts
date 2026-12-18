@@ -1,21 +1,32 @@
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
 import { STEP_STATUSES, createRun, isStepStatus, listRuns, readRun, runFile, updateRunStep } from './core/runs.js';
-import { startServer } from './server/server.js';
-import type { ProjectSnapshot, Run, StepStatus } from './shared/types.js';
+import { defaultStateFile, startServer, type ServerHandle } from './server/server.js';
+import { isRecord } from './shared/guards.js';
+import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, StepStatus } from './shared/types.js';
 
 const TEMPLATE_DIR = fileURLToPath(new URL('../templates/starter/', import.meta.url));
 const DEFAULT_PORT = 4173;
+const HUB_TIMEOUT_MS = 1500;
+const HUB_WAIT_ATTEMPTS = 50;
 
 const USAGE = `pbmad — пайплайны, правила и агенты проекта
 
 Использование:
-  pbmad view [--port <n>] [--no-open] [--dir <path>]
-      Открыть веб-интерфейс проекта (по умолчанию порт ${DEFAULT_PORT}).
+  pbmad view [--port <n>] [--no-open] [--dir <path>] [--foreground]
+      Открыть интерфейс проекта. Сервер запускается в фоне; если он уже
+      запущен, проект добавляется к нему. --foreground оставляет сервер
+      в текущем терминале.
+
+  pbmad stop [--port <n>]
+      Остановить сервер.
+
+  pbmad projects [--port <n>]
+      Показать проекты, открытые на сервере.
 
   pbmad init [--dir <path>] [--force]
       Создать каталог .pbmad со стартовым набором правил, агентов и пайплайнов.
@@ -34,11 +45,19 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
 
   pbmad run show [<run>] [--dir <path>]
       Показать состояние запуска (по умолчанию — последнего).
+
+  pbmad serve [--port <n>] [--dir <path>]
+      Запустить сервер в текущем терминале (без открытия браузера).
 `;
 
 interface ParsedArgs {
   command: string[];
   flags: Map<string, string | boolean>;
+}
+
+interface HubInfo {
+  pid: number;
+  port: number;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -90,36 +109,251 @@ function requireProjectDir(flags: Map<string, string | boolean>): string {
   return dir;
 }
 
-async function commandView(flags: Map<string, string | boolean>): Promise<number> {
-  const dir = requireProjectDir(flags);
-  const portText = flagText(flags, 'port');
-  const port = portText === null ? DEFAULT_PORT : Number(portText);
+function parsePort(value: string | null): number {
+  if (value === null) {
+    return DEFAULT_PORT;
+  }
+
+  const port = Number(value);
 
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`Некорректный порт: ${portText}`);
+    throw new Error(`Некорректный порт: ${value}`);
   }
 
-  const snapshot = loadProject(dir);
-  const handle = await startServer({ dir, port });
+  return port;
+}
 
-  console.log(`PBMAD — ${snapshot.name}`);
-  console.log(`Каталог: ${dir}`);
-  console.log(`Пайплайнов: ${snapshot.pipelines.length}, правил: ${snapshot.rules.length}, агентов: ${snapshot.agents.length}`);
-  console.log(`Интерфейс: ${handle.url}`);
-  console.log('Остановить: Ctrl+C');
+function hubUrl(port: number, path: string): string {
+  return `http://127.0.0.1:${port}${path}`;
+}
 
-  if (flags.get('no-open') !== true) {
-    openBrowser(handle.url);
+function projectUrl(port: number, id: string): string {
+  return `${hubUrl(port, '/')}?project=${id}`;
+}
+
+function hubLogFile(): string {
+  return join(dirname(defaultStateFile()), 'hub.log');
+}
+
+async function fetchHub(port: number): Promise<HubInfo | null> {
+  let response: Response;
+
+  try {
+    response = await fetch(hubUrl(port, '/api/hub'), { signal: AbortSignal.timeout(HUB_TIMEOUT_MS) });
+  } catch {
+    return null;
   }
 
-  await new Promise<void>((resolveStop) => {
-    const stop = (): void => {
-      void handle.close().finally(resolveStop);
-    };
+  const data: unknown = await response.json().catch(() => null);
 
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+  if (!response.ok || !isRecord(data) || data.pbmad !== true) {
+    throw new Error(`Порт ${port} занят другим приложением`);
+  }
+
+  return { pid: typeof data.pid === 'number' ? data.pid : 0, port };
+}
+
+async function waitForHub(port: number): Promise<boolean> {
+  for (let attempt = 0; attempt < HUB_WAIT_ATTEMPTS; attempt += 1) {
+    if ((await fetchHub(port)) !== null) {
+      return true;
+    }
+
+    await new Promise<void>((resolveDelay) => {
+      setTimeout(resolveDelay, 100);
+    });
+  }
+
+  return false;
+}
+
+function readStatePort(): number | null {
+  const file = defaultStateFile();
+
+  if (!existsSync(file)) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+
+    return isRecord(parsed) && typeof parsed.port === 'number' ? parsed.port : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolvePort(flags: Map<string, string | boolean>): Promise<number> {
+  const explicit = flagText(flags, 'port');
+
+  if (explicit !== null) {
+    return parsePort(explicit);
+  }
+
+  const saved = readStatePort();
+
+  if (saved !== null && (await fetchHub(saved)) !== null) {
+    return saved;
+  }
+
+  return DEFAULT_PORT;
+}
+
+function spawnHub(port: number, root: string): void {
+  const logFile = hubLogFile();
+
+  mkdirSync(dirname(logFile), { recursive: true });
+
+  const log = openSync(logFile, 'a');
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'serve', '--port', String(port), '--dir', root], {
+    detached: true,
+    stdio: ['ignore', log, log],
+    windowsHide: true,
   });
+
+  child.on('error', () => undefined);
+  child.unref();
+  closeSync(log);
+}
+
+function isProjectInfo(value: unknown): value is ProjectInfo {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.root === 'string' &&
+    typeof value.dir === 'string'
+  );
+}
+
+async function registerRemote(port: number, root: string): Promise<ProjectInfo> {
+  const response = await fetch(hubUrl(port, '/api/projects'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ root }),
+  });
+  const data: unknown = await response.json().catch(() => null);
+
+  if (!response.ok || !isRecord(data) || !isProjectInfo(data.project)) {
+    const message = isRecord(data) && typeof data.error === 'string' ? data.error : 'Не удалось добавить проект';
+
+    throw new Error(message);
+  }
+
+  return data.project;
+}
+
+async function waitForStop(handle: ServerHandle): Promise<void> {
+  const signal = new Promise<void>((resolveSignal) => {
+    process.once('SIGINT', () => resolveSignal());
+    process.once('SIGTERM', () => resolveSignal());
+  });
+
+  await Promise.race([handle.closed, signal]);
+  await handle.close();
+}
+
+async function commandView(flags: Map<string, string | boolean>): Promise<number> {
+  const root = resolve(requireProjectDir(flags), '..');
+  const noOpen = flags.get('no-open') === true;
+
+  if (flags.get('foreground') === true) {
+    const handle = await startServer({ port: parsePort(flagText(flags, 'port')) });
+    const project = handle.register(root);
+    const url = projectUrl(handle.port, project.id);
+
+    printView(project, url);
+
+    if (!noOpen) {
+      openBrowser(url);
+    }
+
+    await waitForStop(handle);
+
+    return 0;
+  }
+
+  const port = await resolvePort(flags);
+
+  if ((await fetchHub(port)) === null) {
+    spawnHub(port, root);
+
+    if (!(await waitForHub(port))) {
+      throw new Error(`Сервер не ответил на порту ${port}. Лог: ${hubLogFile()}`);
+    }
+  }
+
+  const project = await registerRemote(port, root);
+  const url = projectUrl(port, project.id);
+
+  printView(project, url);
+
+  if (!noOpen) {
+    openBrowser(url);
+  }
+
+  return 0;
+}
+
+function printView(project: ProjectInfo, url: string): void {
+  console.log(`PBMAD — ${project.name}`);
+  console.log(`Интерфейс: ${url}`);
+}
+
+async function commandServe(flags: Map<string, string | boolean>): Promise<number> {
+  const handle = await startServer({ port: parsePort(flagText(flags, 'port')) });
+  const start = flagText(flags, 'dir');
+
+  if (start !== null) {
+    const dir = findProjectDir(resolve(start));
+
+    if (dir === null) {
+      await handle.close();
+
+      throw new Error(`Каталог ${CONFIG_DIR} не найден рядом с ${start}`);
+    }
+
+    handle.register(resolve(dir, '..'));
+  }
+
+  console.log(`PBMAD: ${handle.url} — проектов: ${handle.projects().length}`);
+
+  await waitForStop(handle);
+
+  return 0;
+}
+
+async function commandStop(flags: Map<string, string | boolean>): Promise<number> {
+  const port = await resolvePort(flags);
+
+  if ((await fetchHub(port)) === null) {
+    console.log('Сервер не запущен');
+
+    return 0;
+  }
+
+  await fetch(hubUrl(port, '/api/hub/shutdown'), { method: 'POST' });
+  console.log('Сервер остановлен');
+
+  return 0;
+}
+
+async function commandProjects(flags: Map<string, string | boolean>): Promise<number> {
+  const port = await resolvePort(flags);
+
+  if ((await fetchHub(port)) === null) {
+    console.log('Сервер не запущен');
+
+    return 0;
+  }
+
+  const response = await fetch(hubUrl(port, '/api/projects'));
+  const data: unknown = await response.json().catch(() => null);
+  const projects = isRecord(data) && Array.isArray(data.projects) ? data.projects.filter(isProjectInfo) : [];
+
+  for (const project of projects) {
+    console.log(`${project.name} — ${project.root}`);
+  }
 
   return 0;
 }
@@ -131,15 +365,32 @@ function commandInit(flags: Map<string, string | boolean>): number {
 
   const target = join(startDirectory(flags), CONFIG_DIR);
   const force = flags.get('force') === true;
+  const projectFile = join(target, 'project.json');
+  const hadProjectFile = existsSync(projectFile);
   const result = { created: 0, skipped: 0 };
 
   copyTree(TEMPLATE_DIR, target, force, result);
+
+  if (!hadProjectFile) {
+    writeProjectName(projectFile, basename(startDirectory(flags)));
+  }
 
   console.log(`Каталог ${target}`);
   console.log(`Создано файлов: ${result.created}, пропущено существующих: ${result.skipped}`);
   console.log('Дальше: "pbmad view" — открыть интерфейс, "pbmad check" — проверить.');
 
   return 0;
+}
+
+function writeProjectName(file: string, name: string): void {
+  const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+
+  if (!isRecord(parsed)) {
+    return;
+  }
+
+  parsed.name = name;
+  writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
 }
 
 function commandList(flags: Map<string, string | boolean>): number {
@@ -153,7 +404,7 @@ function commandList(flags: Map<string, string | boolean>): number {
     }
 
     for (const step of pipeline.steps) {
-      const executor = step.type === 'gate' ? 'гейт' : step.agent ?? 'агент не указан';
+      const executor = step.type === 'gate' ? (step.blocking ? 'гейт' : 'проверка') : step.agent ?? 'агент не указан';
       const needs = step.needs.length > 0 ? ` ← ${step.needs.join(', ')}` : '';
 
       console.log(`  - ${step.id}: ${step.name} [${executor}]${needs}`);
@@ -339,6 +590,12 @@ async function main(): Promise<number> {
   switch (name) {
     case 'view':
       return commandView(flags);
+    case 'serve':
+      return commandServe(flags);
+    case 'stop':
+      return commandStop(flags);
+    case 'projects':
+      return commandProjects(flags);
     case 'init':
       return commandInit(flags);
     case 'list':
