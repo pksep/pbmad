@@ -146,3 +146,11 @@ test('читает аватар агента и предупреждает о н
   assert.equal(snapshot.agents.find((agent) => agent.id === 'unknown')?.avatar, 'pirate');
   assert.ok(snapshot.problems.some((problem) => problem.message.includes('неизвестный аватар "pirate"')));
 });
+
+test('предупреждает об отсутствующем файле аватара', () => {
+  const dir = createProject({
+    'agents/without.md': '---\nid: without\navatar: nobody.jpg\n---\n',
+  });
+
+  assert.ok(loadProject(dir).problems.some((problem) => problem.message.includes('файл аватара не найден')));
+});

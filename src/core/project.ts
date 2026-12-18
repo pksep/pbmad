@@ -5,7 +5,7 @@ import { parseDocument } from './frontmatter.js';
 import { listRuns } from './runs.js';
 import { asBoolean, asRecordArray, asString, asStringArray } from './values.js';
 import { isRecord } from '../shared/guards.js';
-import { PORTRAIT_KEYS } from '../shared/portraits.js';
+import { PORTRAIT_KEYS, isImageAvatar } from '../shared/portraits.js';
 import type {
   AgentProfile,
   ModelTier,
@@ -127,8 +127,14 @@ function loadAgents(dir: string, problems: Problem[]): AgentProfile[] {
 
     const avatar = asString(frontmatter.avatar);
 
-    if (avatar !== null && !PORTRAIT_KEYS.includes(avatar)) {
-      problems.push({ level: 'warning', file: relativePath, message: `неизвестный аватар "${avatar}"` });
+    if (avatar !== null) {
+      if (isImageAvatar(avatar)) {
+        if (avatarFile(dir, avatar) === null) {
+          problems.push({ level: 'warning', file: relativePath, message: `файл аватара не найден: agents/${avatar}` });
+        }
+      } else if (!PORTRAIT_KEYS.includes(avatar)) {
+        problems.push({ level: 'warning', file: relativePath, message: `неизвестный аватар "${avatar}"` });
+      }
     }
 
     agents.push({
@@ -351,6 +357,13 @@ function firstHeading(body: string): string | null {
 
 function fileId(file: string): string {
   return basename(file, extname(file));
+}
+
+function avatarFile(dir: string, avatar: string): string | null {
+  const agentsDir = resolve(dir, 'agents');
+  const file = resolve(agentsDir, avatar);
+
+  return file.startsWith(agentsDir + sep) && existsSync(file) ? file : null;
 }
 
 function listFiles(dir: string, extension: string): string[] {

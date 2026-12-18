@@ -111,14 +111,14 @@ id: reviewer
 name: Капитан Смоллетт
 role: независимое ревью изменений
 model: strong            # strong | balanced | cheap
-avatar: smollett         # портрет из набора, см. ниже
+avatar: smollett.jpg     # файл картинки в agents/ или ключ встроенного портрета
 skills: [code-review, security]
 ---
 
 Ты проверяешь изменения независимо от исполнителя.
 ```
 
-Поле `avatar` — портрет из набора: `jim`, `livesey`, `trelawney`, `smollett`, `silver`, `ben-gunn`, `flint`, `bones`. Если его нет, рисуется случайный персонаж по `id`.
+Поле `avatar` — портрет. Это имя файла картинки в `agents/` (например, `jim.jpg`) или ключ встроенного портрета: `jim`, `livesey`, `trelawney`, `smollett`, `silver`, `ben-gunn`, `flint`, `bones`. Если поля нет, рисуется случайный персонаж по `id`.
 
 ### Правило
 

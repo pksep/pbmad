@@ -220,12 +220,12 @@ select {
 
 .workspace {
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr) 6px var(--side-width, 480px);
+  grid-template-columns: 304px minmax(0, 1fr) 6px var(--side-width, 480px);
   min-height: 0;
 }
 
 .workspace.is-side-closed {
-  grid-template-columns: 280px minmax(0, 1fr) 0 0;
+  grid-template-columns: 304px minmax(0, 1fr) 0 0;
 }
 
 .workspace.is-side-closed .splitter,
@@ -359,14 +359,24 @@ select {
   white-space: nowrap;
 }
 
-.sidebar__meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.sidebar__role {
   overflow: hidden;
   color: var(--fg-muted);
   font-size: 12px;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar__status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 128px;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -756,6 +766,13 @@ select {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.agent-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .avatar--18 {

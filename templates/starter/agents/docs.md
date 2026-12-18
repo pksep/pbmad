@@ -1,9 +1,9 @@
 ---
 id: docs
 name: Билли Бонс
-role: документация
+role: Технический писатель
 model: cheap
-avatar: bones
+avatar: bones.jpg
 skills: [docs]
 ---
 

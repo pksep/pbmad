@@ -1,9 +1,9 @@
 ---
 id: architect
 name: Сквайр Трелони
-role: план реализации и технические решения
+role: Архитектор
 model: strong
-avatar: trelawney
+avatar: trelawney.jpg
 skills: [architecture, planning]
 ---
 

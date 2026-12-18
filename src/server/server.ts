@@ -30,6 +30,14 @@ const CONTENT_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
 export interface ServerOptions {
   port: number;
   host?: string;
@@ -309,6 +317,24 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     }
 
     await handleReadFile(entry, url.searchParams.get('path') ?? '', response);
+
+    return;
+  }
+
+  if (method === 'GET' && path === '/api/asset') {
+    const entry = requireProject(hub, url.searchParams.get('project'));
+    const relativePath = (url.searchParams.get('path') ?? '').split('\\').join('/');
+    const file = entry === null ? null : resolveInside(entry.info.dir, relativePath);
+    const type = file === null ? undefined : IMAGE_TYPES[extname(file).toLowerCase()];
+
+    if (entry === null || file === null || type === undefined || !relativePath.startsWith('agents/') || !existsSync(file)) {
+      sendJson(response, 404, { error: 'Файл не найден' });
+
+      return;
+    }
+
+    response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+    response.end(await readFile(file));
 
     return;
   }

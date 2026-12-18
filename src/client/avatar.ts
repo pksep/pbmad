@@ -1,4 +1,5 @@
 import type { AgentProfile } from '../shared/types.js';
+import { isImageAvatar } from '../shared/portraits.js';
 import { portrait } from './portraits.js';
 
 export function hashOf(text: string): number {
@@ -102,4 +103,25 @@ export function agentPortrait(agent: AgentProfile): string {
   const custom = agent.avatar === null ? null : portrait(agent.avatar);
 
   return custom ?? agentAvatar(agent.id);
+}
+
+export function setAvatar(host: HTMLElement, agent: AgentProfile, projectId: string | null): void {
+  const hasImage = projectId !== null && agent.avatar !== null && isImageAvatar(agent.avatar);
+  const assetPath = hasImage ? `agents/${agent.avatar}` : null;
+
+  if (assetPath === null || projectId === null) {
+    host.innerHTML = agentPortrait(agent);
+
+    return;
+  }
+
+  const image = document.createElement('img');
+
+  image.className = 'agent-image';
+  image.alt = '';
+  image.addEventListener('error', () => {
+    host.innerHTML = agentPortrait(agent);
+  });
+  image.src = `/api/asset?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(assetPath)}`;
+  host.replaceChildren(image);
 }

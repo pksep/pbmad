@@ -1,9 +1,9 @@
 ---
 id: library-dev
 name: Бен Ган
-role: реализация в библиотеке компонентов
+role: Разработчик библиотеки
 model: balanced
-avatar: ben-gunn
+avatar: ben-gunn.jpg
 skills: [components, git]
 ---
 

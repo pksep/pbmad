@@ -1,9 +1,9 @@
 ---
 id: qa
 name: Капитан Флинт
-role: проверки качества
+role: Тестировщик
 model: balanced
-avatar: flint
+avatar: flint.jpg
 skills: [testing, lint]
 ---
 

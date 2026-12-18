@@ -1,9 +1,9 @@
 ---
 id: release
 name: Джон Сильвер
-role: PR и публикация версий
+role: Релиз-менеджер
 model: balanced
-avatar: silver
+avatar: silver.jpg
 skills: [git, release, pr]
 ---
 

@@ -1,9 +1,9 @@
 ---
 id: analyst
 name: Доктор Ливси
-role: разбор задачи, дизайна и требований
+role: Аналитик
 model: balanced
-avatar: livesey
+avatar: livesey.jpg
 skills: [design-review, requirements]
 ---
 

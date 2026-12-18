@@ -11,7 +11,7 @@ import {
   updateStep,
 } from './api.js';
 import { agentActivity, type AgentActivity } from './activities.js';
-import { agentPortrait } from './avatar.js';
+import { setAvatar } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
 import { Editor, type EditorMode } from './editor.js';
 import { renderGraph, type GraphSize } from './graph.js';
@@ -276,7 +276,7 @@ function renderAll(): void {
           toggleSection(section);
         },
       },
-      { collapsed: collapsedSections, activities: currentActivities() },
+      { collapsed: collapsedSections, activities: currentActivities(), projectId: state.projectId },
     );
   }
 
@@ -434,6 +434,7 @@ function renderGraphArea(): void {
       },
     },
     currentActivities(),
+    state.projectId,
   );
 
   container.scrollLeft = scrollLeft;
@@ -641,7 +642,7 @@ function renderInspector(): void {
     const avatar = element('span', 'avatar avatar--20');
     const value = element('span', 'inspector__value');
 
-    avatar.innerHTML = agentPortrait(agent);
+    setAvatar(avatar, agent, state.projectId);
     value.append(avatar, document.createTextNode(`${agent.name} · ${agent.model}`));
     rows.append(inspectorRow('Агент', value));
   }

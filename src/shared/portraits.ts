@@ -8,3 +8,7 @@ export const PORTRAIT_KEYS: readonly string[] = [
   'flint',
   'bones',
 ];
+
+export function isImageAvatar(value: string): boolean {
+  return /\.(png|jpe?g|webp|gif)$/i.test(value);
+}

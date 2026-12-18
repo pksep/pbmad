@@ -1,9 +1,9 @@
 ---
 id: reviewer
 name: Капитан Смоллетт
-role: независимое ревью изменений
+role: Ревьюер
 model: strong
-avatar: smollett
+avatar: smollett.jpg
 skills: [code-review, security]
 ---
 

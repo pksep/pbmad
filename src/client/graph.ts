@@ -1,7 +1,7 @@
 import { computeLayout, DEFAULT_LAYOUT_OPTIONS, type GraphLayout, type LayoutInput, type LayoutNode } from '../shared/layout.js';
 import type { AgentProfile, Pipeline, PipelineStep, Run, StepStatus } from '../shared/types.js';
 import { ACTIVITY_KIND_LABELS, type AgentActivity } from './activities.js';
-import { agentPortrait } from './avatar.js';
+import { setAvatar } from './avatar.js';
 import { element, icon } from './dom.js';
 import { STATUS_LABELS } from './icons.js';
 
@@ -34,6 +34,7 @@ export function renderGraph(
   selectedStepId: string | null,
   callbacks: GraphCallbacks,
   activities: ReadonlyMap<string, AgentActivity>,
+  projectId: string | null,
 ): GraphSize {
   const inputs: LayoutInput[] = [{ id: START_NODE_ID, needs: [], height: TITLE_HEIGHT }];
 
@@ -63,7 +64,7 @@ export function renderGraph(
     const step = pipeline.steps.find((item) => item.id === node.id);
 
     if (step !== undefined) {
-      canvas.append(createStepNode(node, step, agents, run, selectedStepId, callbacks, activities));
+      canvas.append(createStepNode(node, step, agents, run, selectedStepId, callbacks, activities, projectId));
     }
   }
 
@@ -145,6 +146,7 @@ function createStepNode(
   selectedStepId: string | null,
   callbacks: GraphCallbacks,
   activities: ReadonlyMap<string, AgentActivity>,
+  projectId: string | null,
 ): HTMLElement {
   const status = stepStatus(run, step.id);
   const stepState = run?.steps[step.id];
@@ -171,7 +173,10 @@ function createStepNode(
 
   name.textContent = step.name;
   row.append(icon(status), name);
-  card.append(row, createAgentRow(createAgentChip(step, agent, actualAgentId !== step.agent, activities.get(agent?.id ?? ''))));
+  card.append(
+    row,
+    createAgentRow(createAgentChip(step, agent, actualAgentId !== step.agent, activities.get(agent?.id ?? ''), projectId)),
+  );
 
   for (const variant of step.matrix) {
     const item = element('div', 'node__item');
@@ -225,6 +230,7 @@ function createAgentChip(
   agent: AgentProfile | null,
   isActual: boolean,
   activity: AgentActivity | undefined,
+  projectId: string | null,
 ): HTMLElement {
   if (step.type === 'gate') {
     const gate = createPlainChip(step.blocking ? 'гейт' : 'на проверке');
@@ -248,7 +254,7 @@ function createAgentChip(
   const name = element('span', 'agent__name');
   const tier = element('span', 'agent__tier');
 
-  avatar.innerHTML = agentPortrait(agent);
+  setAvatar(avatar, agent, projectId);
   name.textContent = agent.name;
   tier.textContent = agent.model;
   chip.append(avatar, name, tier);

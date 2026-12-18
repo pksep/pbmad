@@ -1,9 +1,9 @@
 ---
 id: frontend-dev
 name: Джим Хокинс
-role: реализация клиентской части
+role: Фронтенд-разработчик
 model: balanced
-avatar: jim
+avatar: jim.jpg
 skills: [frontend, ui, git]
 ---
 
