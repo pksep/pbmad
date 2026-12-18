@@ -1,5 +1,5 @@
 import type { StepStatus } from '../shared/types.js';
-import { statusIcon } from './icons.js';
+import { statusIcon, uiIcon, type UiIconName } from './icons.js';
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -25,6 +25,16 @@ export function icon(status: StepStatus): HTMLElement {
   wrapper.innerHTML = statusIcon(status);
 
   return wrapper;
+}
+
+export function iconButton(name: UiIconName, title: string): HTMLButtonElement {
+  const button = element('button', 'icon-button');
+
+  button.type = 'button';
+  button.title = title;
+  button.innerHTML = uiIcon(name);
+
+  return button;
 }
 
 export function formatDateTime(iso: string): string {

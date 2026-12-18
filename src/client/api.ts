@@ -1,5 +1,5 @@
 import { isRecord } from '../shared/guards.js';
-import type { ProjectInfo, ProjectSnapshot, Run, StepStatus } from '../shared/types.js';
+import type { FileKind, ProjectInfo, ProjectSnapshot, Run, StepStatus } from '../shared/types.js';
 
 export interface FileContent {
   path: string;
@@ -99,6 +99,28 @@ export async function saveFile(projectId: string, path: string, text: string, cl
     method: 'PUT',
     headers: JSON_HEADERS,
     body: JSON.stringify({ project: projectId, path, text, clientId }),
+  });
+}
+
+export async function createFile(projectId: string, kind: FileKind, name: string): Promise<FileContent> {
+  const data = await request('/api/file/create', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId, kind, name }),
+  });
+
+  if (!isRecord(data) || typeof data.path !== 'string' || typeof data.text !== 'string') {
+    throw new Error('Некорректный ответ /api/file/create');
+  }
+
+  return { path: data.path, text: data.text };
+}
+
+export async function deleteFile(projectId: string, path: string): Promise<void> {
+  await request('/api/file/delete', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId, path }),
   });
 }
 

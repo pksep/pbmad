@@ -11,6 +11,8 @@ export type StepStatus =
 
 export type ModelTier = 'strong' | 'balanced' | 'cheap';
 
+export type FileKind = 'rule' | 'pipeline';
+
 export interface PipelineStep {
   id: string;
   name: string;

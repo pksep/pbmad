@@ -43,6 +43,14 @@ function projectId(data: unknown): string {
   return data.project.id;
 }
 
+function idsOf(data: unknown, key: 'rules' | 'pipelines'): string[] {
+  if (!isRecord(data) || !Array.isArray(data[key])) {
+    return [];
+  }
+
+  return data[key].filter(isRecord).map((item) => (typeof item.id === 'string' ? item.id : ''));
+}
+
 test('хаб обслуживает несколько проектов и не выходит за каталог проекта', async () => {
   const first = createProject('first');
   const second = createProject('second');
@@ -125,4 +133,63 @@ test('остановка через эндпоинт закрывает серв
   await fetch(`${handle.url}api/hub/shutdown`, { method: 'POST' });
   await handle.closed;
   await handle.close();
+});
+
+test('создание и удаление правил и пайплайнов', async () => {
+  const root = createProject('files');
+  const handle = await startServer({ port: 0, stateFile: null });
+
+  try {
+    const added = await call(`${handle.url}api/projects`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ root }),
+    });
+    const id = projectId(added.data);
+    const create = (kind: string, name: string): Promise<{ status: number; data: unknown }> =>
+      call(`${handle.url}api/file/create`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ project: id, kind, name }),
+      });
+    const remove = (path: string): Promise<{ status: number; data: unknown }> =>
+      call(`${handle.url}api/file/delete`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ project: id, path }),
+      });
+
+    const rule = await create('rule', 'Новое правило');
+
+    assert.equal(rule.status, 201);
+    assert.ok(isRecord(rule.data) && rule.data.path === 'rules/новое-правило.md');
+
+    const pipeline = await create('pipeline', 'Мой пайплайн');
+
+    assert.equal(pipeline.status, 201);
+
+    const duplicate = await create('rule', 'Новое правило');
+
+    assert.equal(duplicate.status, 409);
+
+    const state = await call(`${handle.url}api/state?project=${id}`);
+
+    assert.ok(idsOf(state.data, 'rules').includes('новое-правило'));
+    assert.ok(idsOf(state.data, 'pipelines').includes('мой-пайплайн'));
+
+    const removed = await remove('rules/новое-правило.md');
+
+    assert.equal(removed.status, 200);
+
+    const after = await call(`${handle.url}api/state?project=${id}`);
+
+    assert.ok(!idsOf(after.data, 'rules').includes('новое-правило'));
+    assert.ok(idsOf(after.data, 'pipelines').includes('мой-пайплайн'));
+
+    const agent = await remove('agents/dev.md');
+
+    assert.equal(agent.status, 404);
+  } finally {
+    await handle.close();
+  }
 });

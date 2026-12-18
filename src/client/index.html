@@ -11,17 +11,20 @@
   <body>
     <div id="app">
       <header class="topbar">
-        <div class="topbar__brand"><span class="logo"></span>PBMAD</div>
+        <div class="topbar__brand">PBMAD</div>
         <div class="topbar__project">
           <select class="project-switch" id="project-switch" title="Проект"></select>
-          <button class="btn btn--small" id="project-close" type="button" title="Закрыть проект">×</button>
+          <button class="icon-button" id="project-close" type="button" title="Закрыть проект"></button>
         </div>
         <div class="topbar__spacer"></div>
         <div class="topbar__live" id="live"></div>
-        <button class="btn btn--small" id="toggle-side" type="button" title="Показать или скрыть редактор">Редактор</button>
+        <button class="icon-button" id="toggle-side" type="button" title="Открыть или скрыть редактор"></button>
       </header>
       <div class="workspace">
-        <nav class="sidebar" id="sidebar"></nav>
+        <nav class="sidebar">
+          <div class="sidebar__create" id="sidebar-create" hidden></div>
+          <div id="sidebar"></div>
+        </nav>
         <main class="main">
           <div class="main__header" id="pipeline-header"></div>
           <div class="graph-wrap">

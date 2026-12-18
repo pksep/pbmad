@@ -1,14 +1,25 @@
-import { fetchFile, fetchProjects, fetchState, removeProject, saveFile, startRun, updateStep } from './api.js';
-import { element, formatDateTime, icon, textSpan } from './dom.js';
+import {
+  createFile,
+  deleteFile,
+  fetchFile,
+  fetchProjects,
+  fetchState,
+  removeProject,
+  saveFile,
+  startRun,
+  updateStep,
+} from './api.js';
+import { element, formatDateTime, icon, iconButton, textSpan } from './dom.js';
 import { Editor, type EditorMode } from './editor.js';
 import { renderGraph, type GraphSize } from './graph.js';
-import { STATUS_LABELS, TIER_COLORS } from './icons.js';
+import { STATUS_LABELS, TIER_COLORS, saveStatusIcon, uiIcon, type SaveState, type UiIconName } from './icons.js';
 import { STATUS_OPTIONS, latestRun } from './selectors.js';
 import { renderSidebar } from './sidebar.js';
 import { isRecord } from '../shared/guards.js';
 import type {
   AgentProfile,
   ChangeEvent,
+  FileKind,
   Pipeline,
   PipelineStep,
   Problem,
@@ -17,7 +28,7 @@ import type {
   StepStatus,
 } from '../shared/types.js';
 
-type SaveStatus = 'saved' | 'saving' | 'error' | 'conflict';
+type SaveStatus = SaveState;
 
 interface AppState {
   projects: ProjectInfo[];
@@ -40,6 +51,7 @@ interface ProjectMemory {
 const SAVE_DELAY_MS = 350;
 const REFRESH_DELAY_MS = 120;
 const TOAST_MS = 4500;
+const DELETE_ARM_MS = 4000;
 const DEFAULT_SIDE_WIDTH = 480;
 const MIN_ZOOM = 0.4;
 const MAX_ZOOM = 1.5;
@@ -51,11 +63,13 @@ const SAVE_STATUS_LABELS: Record<SaveStatus, string> = {
   conflict: 'Изменён снаружи',
 };
 
-const EDITOR_MODES: ReadonlyArray<{ mode: EditorMode; label: string }> = [
-  { mode: 'split', label: 'Сплит' },
-  { mode: 'edit', label: 'Редактор' },
-  { mode: 'preview', label: 'Просмотр' },
+const EDITOR_MODES: ReadonlyArray<{ mode: EditorMode; label: string; icon: UiIconName }> = [
+  { mode: 'split', label: 'Сплит', icon: 'split' },
+  { mode: 'edit', label: 'Редактор', icon: 'edit' },
+  { mode: 'preview', label: 'Просмотр', icon: 'preview' },
 ];
+
+const EDITABLE_FILE_PATTERN = /^(rules|pipelines)\/.+\.md$/i;
 
 const state: AppState = {
   projects: [],
@@ -74,6 +88,8 @@ const projectMemory = new Map<string, ProjectMemory>();
 let editor: Editor;
 let saveStatus: SaveStatus = 'saved';
 let externalChange = false;
+let deleteArmed = false;
+let deleteTimer: number | null = null;
 let saveTimer: number | null = null;
 let refreshTimer: number | null = null;
 let saveChain: Promise<void> = Promise.resolve();
@@ -165,6 +181,16 @@ function statusLabel(status: StepStatus, step: PipelineStep): string {
   return STATUS_LABELS[status];
 }
 
+function isEditableFile(file: string): boolean {
+  return EDITABLE_FILE_PATTERN.test(file);
+}
+
+function pipelineIdOf(path: string): string {
+  const name = path.split('/').pop() ?? path;
+
+  return name.replace(/\.md$/i, '');
+}
+
 function renderAll(): void {
   const snapshot = state.snapshot;
 
@@ -179,6 +205,9 @@ function renderAll(): void {
       },
       onSelectFile: (file) => {
         void openFile(file);
+      },
+      onCreate: (kind) => {
+        openCreateForm(kind);
       },
     });
   }
@@ -233,15 +262,14 @@ function renderHeader(): void {
   const top = element('div', 'pipeline__top');
   const title = element('div', 'pipeline__title');
   const heading = element('h1');
-  const startButton = element('button', 'btn btn--primary');
+  const startButton = iconButton('play', 'Запустить');
   const meta = element('div', 'pipeline__meta');
   const runBar = element('div', 'runbar');
 
   heading.textContent = pipeline.name;
   heading.title = pipeline.when;
   title.append(icon(run?.status ?? 'queued'), heading);
-  startButton.type = 'button';
-  startButton.textContent = 'Запустить';
+  startButton.classList.add('icon-button--primary');
   startButton.addEventListener('click', () => {
     void handleStartRun();
   });
@@ -385,25 +413,34 @@ function initZoom(): void {
   );
 }
 
-function initSideToggle(): void {
-  const button = byId('toggle-side');
+function applySide(): void {
   const workspace = document.querySelector<HTMLElement>('.workspace');
+  const button = byId('toggle-side');
 
   if (workspace === null) {
     return;
   }
 
-  const apply = (): void => {
-    workspace.classList.toggle('is-side-closed', !sideOpen);
-    button.classList.toggle('is-active', sideOpen);
-  };
+  workspace.classList.toggle('is-side-closed', !sideOpen);
+  button.classList.toggle('is-active', sideOpen);
+}
 
-  button.addEventListener('click', () => {
+function showSide(): void {
+  if (sideOpen) {
+    return;
+  }
+
+  sideOpen = true;
+  applySide();
+}
+
+function initSideToggle(): void {
+  byId('toggle-side').addEventListener('click', () => {
     sideOpen = !sideOpen;
-    apply();
+    applySide();
   });
 
-  apply();
+  applySide();
 }
 
 function initProjectSwitch(): void {
@@ -526,12 +563,13 @@ function renderEditorHead(): void {
     return;
   }
 
-  const status = textSpan('editor-head__status', SAVE_STATUS_LABELS[saveStatus]);
+  const status = element('span', `editor-head__status editor-head__status--${saveStatus}`);
   const actions = element('div', 'editor-head__actions');
   const modes = element('div', 'segmented');
 
   status.id = 'save-status';
-  status.classList.add(`editor-head__status--${saveStatus}`);
+  status.innerHTML = saveStatusIcon(saveStatus);
+  status.title = SAVE_STATUS_LABELS[saveStatus];
 
   if (externalChange) {
     const reload = element('button', 'btn btn--small');
@@ -546,11 +584,19 @@ function renderEditorHead(): void {
     actions.append(reload);
   }
 
-  for (const item of EDITOR_MODES) {
-    const button = element('button', 'segmented__button');
+  if (isEditableFile(state.openFile)) {
+    const remove = iconButton('trash', deleteArmed ? 'Нажмите ещё раз, чтобы удалить' : 'Удалить');
 
-    button.type = 'button';
-    button.textContent = item.label;
+    remove.classList.add('icon-button--danger');
+    remove.classList.toggle('is-armed', deleteArmed);
+    remove.addEventListener('click', handleDeleteClick);
+    actions.append(remove);
+  }
+
+  for (const item of EDITOR_MODES) {
+    const button = iconButton(item.icon, item.label);
+
+    button.classList.add('segmented__button');
     button.classList.toggle('is-active', editor.getMode() === item.mode);
     button.addEventListener('click', () => {
       editor.setMode(item.mode);
@@ -572,12 +618,127 @@ function setSaveStatus(status: SaveStatus): void {
     return;
   }
 
-  node.textContent = SAVE_STATUS_LABELS[status];
   node.className = `editor-head__status editor-head__status--${status}`;
+  node.innerHTML = saveStatusIcon(status);
+  node.title = SAVE_STATUS_LABELS[status];
+}
+
+function openCreateForm(kind: FileKind): void {
+  const container = byId('sidebar-create');
+  const form = element('form', 'create-form');
+  const input = element('input', 'create-form__input');
+  const submit = iconButton('check', 'Создать');
+  const cancel = iconButton('close', 'Отмена');
+
+  input.type = 'text';
+  input.maxLength = 80;
+  input.placeholder = kind === 'rule' ? 'Название правила' : 'Название пайплайна';
+  submit.type = 'submit';
+  cancel.addEventListener('click', closeCreateForm);
+  form.addEventListener('submit', (event: SubmitEvent) => {
+    event.preventDefault();
+    void submitCreate(kind, input.value);
+  });
+
+  form.append(input, submit, cancel);
+  container.replaceChildren(form);
+  container.hidden = false;
+  input.focus();
+}
+
+function closeCreateForm(): void {
+  const container = byId('sidebar-create');
+
+  container.hidden = true;
+  container.replaceChildren();
+}
+
+async function submitCreate(kind: FileKind, name: string): Promise<void> {
+  const projectId = state.projectId;
+
+  if (projectId === null || name.trim().length === 0) {
+    return;
+  }
+
+  try {
+    const file = await createFile(projectId, kind, name);
+
+    closeCreateForm();
+    await refreshState();
+
+    if (kind === 'pipeline') {
+      state.selectedPipelineId = pipelineIdOf(file.path);
+      state.selectedStepId = null;
+      updateUrl();
+      renderAll();
+    }
+
+    await openFile(file.path);
+    notify(`Создано: ${file.path}`);
+  } catch (error) {
+    notify(`Не удалось создать: ${messageOf(error)}`, 'error');
+  }
+}
+
+function disarmDelete(): void {
+  deleteArmed = false;
+
+  if (deleteTimer !== null) {
+    window.clearTimeout(deleteTimer);
+    deleteTimer = null;
+  }
+}
+
+function handleDeleteClick(): void {
+  const path = state.openFile;
+  const projectId = state.projectId;
+
+  if (path === null || projectId === null) {
+    return;
+  }
+
+  if (!deleteArmed) {
+    deleteArmed = true;
+    renderEditorHead();
+
+    if (deleteTimer !== null) {
+      window.clearTimeout(deleteTimer);
+    }
+
+    deleteTimer = window.setTimeout(() => {
+      deleteArmed = false;
+      deleteTimer = null;
+      renderEditorHead();
+    }, DELETE_ARM_MS);
+
+    return;
+  }
+
+  disarmDelete();
+  void removeFile(projectId, path);
+}
+
+async function removeFile(projectId: string, path: string): Promise<void> {
+  await flushSave();
+
+  try {
+    await deleteFile(projectId, path);
+
+    state.openFile = null;
+    state.savedText = '';
+    externalChange = false;
+    editor.showEmpty();
+    remember();
+    await refreshState();
+    notify(`Удалено: ${path}`);
+  } catch (error) {
+    notify(`Не удалось удалить: ${messageOf(error)}`, 'error');
+  }
 }
 
 async function loadProject(id: string): Promise<void> {
   await flushSave();
+  closeCreateForm();
 
   const memory = projectMemory.get(id);
   const snapshot = await fetchState(id);
@@ -678,12 +839,14 @@ async function selectStep(stepId: string | null): Promise<void> {
   renderAll();
 
   if (stepId !== null && pipeline !== null && state.openFile === pipeline.file) {
+    showSide();
     editor.revealSection(stepId);
   }
 }
 
 async function openFile(path: string): Promise<void> {
   await flushSave();
+  disarmDelete();
 
   const projectId = state.projectId;
 
@@ -697,6 +860,7 @@ async function openFile(path: string): Promise<void> {
     state.openFile = file.path;
     state.savedText = file.text;
     externalChange = false;
+    showSide();
     editor.showFile(file.text);
     setSaveStatus('saved');
   } catch (error) {
@@ -746,10 +910,17 @@ async function reloadOpenFile(path: string): Promise<void> {
     return;
   }
 
-  const file = await fetchFile(projectId, path);
+  try {
+    const file = await fetchFile(projectId, path);
 
-  state.savedText = file.text;
-  editor.setText(file.text);
+    state.savedText = file.text;
+    editor.setText(file.text);
+  } catch {
+    state.openFile = null;
+    state.savedText = '';
+    editor.showEmpty();
+    renderAll();
+  }
 }
 
 function handleEditorInput(): void {
@@ -923,7 +1094,7 @@ function connectEvents(): void {
     scheduleRefresh();
 
     if (change.path === state.openFile && change.origin !== state.clientId) {
-      void reloadOpenFile(change.path).catch((error: unknown) => notify(messageOf(error), 'error'));
+      void reloadOpenFile(change.path);
     }
   };
 }
@@ -974,6 +1145,9 @@ async function init(): Promise<void> {
     },
     handleEditorInput,
   );
+
+  byId('toggle-side').innerHTML = uiIcon('panel');
+  byId('project-close').innerHTML = uiIcon('close');
 
   editor.showEmpty();
   initSplitter();

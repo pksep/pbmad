@@ -1,11 +1,12 @@
-import type { ProjectSnapshot } from '../shared/types.js';
-import { element, icon, textSpan } from './dom.js';
+import type { FileKind, ProjectSnapshot } from '../shared/types.js';
+import { element, icon, iconButton, textSpan } from './dom.js';
 import { documentIcon, TIER_COLORS } from './icons.js';
 import { latestRun } from './selectors.js';
 
 export interface SidebarCallbacks {
   onSelectPipeline: (id: string) => void;
   onSelectFile: (file: string) => void;
+  onCreate: (kind: FileKind) => void;
 }
 
 interface SidebarSection {
@@ -26,7 +27,7 @@ export function renderSidebar(
     return;
   }
 
-  const pipelines = createSection('Пайплайны');
+  const pipelines = createSection('Пайплайны', () => callbacks.onCreate('pipeline'));
 
   for (const pipeline of snapshot.pipelines) {
     const run = latestRun(snapshot, pipeline.id);
@@ -42,7 +43,7 @@ export function renderSidebar(
     pipelines.list.append(textSpan('sidebar__hint', 'Нет пайплайнов в .pbmad/pipelines'));
   }
 
-  const rules = createSection('Правила');
+  const rules = createSection('Правила', () => callbacks.onCreate('rule'));
 
   for (const rule of snapshot.rules) {
     const button = createButton(rule.file === openFile);
@@ -70,11 +71,22 @@ export function renderSidebar(
   container.replaceChildren(pipelines.root, rules.root, agents.root);
 }
 
-function createSection(title: string): SidebarSection {
+function createSection(title: string, onCreate?: () => void): SidebarSection {
   const root = element('section', 'sidebar__section');
+  const head = element('div', 'sidebar__head');
   const list = element('ul', 'sidebar__list');
 
-  root.append(textSpan('sidebar__title', title), list);
+  head.append(textSpan('sidebar__title', title));
+
+  if (onCreate !== undefined) {
+    const add = iconButton('plus', `Создать: ${title.toLowerCase()}`);
+
+    add.classList.add('icon-button--small');
+    add.addEventListener('click', onCreate);
+    head.append(add);
+  }
+
+  root.append(head, list);
 
   return { root, list };
 }

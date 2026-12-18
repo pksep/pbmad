@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -10,12 +10,16 @@ import { CONFIG_DIR, findProjectDir, loadProject, toRelativePath } from '../core
 import { createRun, isStepStatus, updateRunStep } from '../core/runs.js';
 import { asString } from '../core/values.js';
 import { isRecord } from '../shared/guards.js';
-import type { ChangeEvent, ProjectInfo, StepStatus } from '../shared/types.js';
+import type { ChangeEvent, FileKind, ProjectInfo, StepStatus } from '../shared/types.js';
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const HEARTBEAT_MS = 15000;
 const ORIGIN_MEMORY_MS = 2000;
 const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url));
+
+const FILE_FOLDERS: Record<FileKind, string> = { rule: 'rules', pipeline: 'pipelines' };
+
+const EDITABLE_FILE_PATTERN = /^(rules|pipelines)\/.+\.md$/i;
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -330,6 +334,48 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     return;
   }
 
+  if (method === 'POST' && path === '/api/file/create') {
+    if (!isAllowedOrigin(request, hub.port())) {
+      sendJson(response, 403, { error: 'Запрос с чужого источника' });
+
+      return;
+    }
+
+    const body = await readJsonBody(request);
+    const entry = requireProject(hub, asString(body.project));
+
+    if (entry === null) {
+      sendJson(response, 404, { error: 'Проект не найден' });
+
+      return;
+    }
+
+    await handleFileCreate(entry, body, response);
+
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/file/delete') {
+    if (!isAllowedOrigin(request, hub.port())) {
+      sendJson(response, 403, { error: 'Запрос с чужого источника' });
+
+      return;
+    }
+
+    const body = await readJsonBody(request);
+    const entry = requireProject(hub, asString(body.project));
+
+    if (entry === null) {
+      sendJson(response, 404, { error: 'Проект не найден' });
+
+      return;
+    }
+
+    await handleFileDelete(entry, body, response);
+
+    return;
+  }
+
   if (method === 'GET' && path === '/api/events') {
     openEventStream(request, response, hub);
 
@@ -512,6 +558,107 @@ async function handleRunStart(request: IncomingMessage, response: ServerResponse
   const run = createRun(entry.info.dir, pipeline, asString(body.id) ?? undefined);
 
   sendJson(response, 201, run);
+}
+
+async function handleFileCreate(
+  entry: ProjectEntry,
+  body: Record<string, unknown>,
+  response: ServerResponse,
+): Promise<void> {
+  const kind = parseFileKind(body.kind);
+  const name = asString(body.name);
+
+  if (kind === null || name === null) {
+    sendJson(response, 400, { error: 'Ожидаются kind и name' });
+
+    return;
+  }
+
+  const slug = slugify(name);
+
+  if (slug.length === 0) {
+    sendJson(response, 400, { error: 'Из названия не получилось имя файла' });
+
+    return;
+  }
+
+  const relativePath = `${FILE_FOLDERS[kind]}/${slug}.md`;
+  const file = resolveInside(entry.info.dir, relativePath);
+
+  if (file === null) {
+    sendJson(response, 400, { error: 'Некорректный путь' });
+
+    return;
+  }
+
+  if (existsSync(file)) {
+    sendJson(response, 409, { error: 'Файл уже существует' });
+
+    return;
+  }
+
+  const text = fileTemplate(kind, name, slug);
+
+  mkdirSync(dirname(file), { recursive: true });
+  await writeFile(file, text, 'utf8');
+  sendJson(response, 201, { path: relativePath, text });
+}
+
+async function handleFileDelete(
+  entry: ProjectEntry,
+  body: Record<string, unknown>,
+  response: ServerResponse,
+): Promise<void> {
+  const relativePath = (asString(body.path) ?? '').split('\\').join('/');
+  const file = resolveInside(entry.info.dir, relativePath);
+
+  if (file === null || !EDITABLE_FILE_PATTERN.test(relativePath) || !existsSync(file)) {
+    sendJson(response, 404, { error: 'Файл не найден' });
+
+    return;
+  }
+
+  await unlink(file);
+  sendJson(response, 200, { path: relativePath });
+}
+
+function parseFileKind(value: unknown): FileKind | null {
+  return value === 'rule' || value === 'pipeline' ? value : null;
+}
+
+function slugify(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^\p{L}\p{N}._-]/gu, '')
+    .slice(0, 80);
+}
+
+function fileTemplate(kind: FileKind, name: string, slug: string): string {
+  if (kind === 'rule') {
+    return ['---', `title: ${JSON.stringify(name)}`, 'scope: project', '---', '', `# ${name}`, ''].join('\n');
+  }
+
+  return [
+    '---',
+    `id: ${slug}`,
+    `name: ${JSON.stringify(name)}`,
+    'description: ""',
+    'when: ""',
+    'rules: []',
+    'steps: []',
+    '# Пример шага:',
+    '#   - id: build',
+    '#     name: Сборка',
+    '#     agent: frontend-dev',
+    '---',
+    '',
+    `# ${name}`,
+    '',
+    'Для каждого шага добавьте секцию `## <id шага>` с инструкцией.',
+    '',
+  ].join('\n');
 }
 
 async function handleRunStep(request: IncomingMessage, response: ServerResponse, hub: Hub): Promise<void> {
