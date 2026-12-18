@@ -7,10 +7,10 @@ import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject, toRelativePath } from '../core/project.js';
-import { createRun, isStepStatus, updateRunStep } from '../core/runs.js';
+import { createRun, isStepStatus, readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
 import { asString } from '../core/values.js';
 import { isRecord } from '../shared/guards.js';
-import type { ChangeEvent, FileKind, ProjectInfo, StepStatus } from '../shared/types.js';
+import type { ChangeEvent, FileKind, ProjectInfo, RunControl, StepStatus } from '../shared/types.js';
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const HEARTBEAT_MS = 15000;
@@ -406,6 +406,40 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     return;
   }
 
+  if (method === 'POST' && path === '/api/runs/control') {
+    if (!isAllowedOrigin(request, hub.port())) {
+      sendJson(response, 403, { error: 'Запрос с чужого источника' });
+
+      return;
+    }
+
+    const body = await readJsonBody(request);
+    const entry = requireProject(hub, asString(body.project));
+
+    if (entry === null) {
+      sendJson(response, 404, { error: 'Проект не найден' });
+
+      return;
+    }
+
+    const runId = asString(body.runId);
+    const control = controlOf(asString(body.action));
+
+    if (runId === null || control === null) {
+      sendJson(response, 400, { error: 'Ожидаются runId и action (pause, resume, cancel)' });
+
+      return;
+    }
+
+    try {
+      sendJson(response, 200, setRunControl(entry.info.dir, runId, control));
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+
+    return;
+  }
+
   if (method === 'GET' || method === 'HEAD') {
     await serveStatic(path, response);
 
@@ -604,6 +638,18 @@ async function handleFileCreate(
   sendJson(response, 201, { path: relativePath, text });
 }
 
+function controlOf(action: string | null): RunControl | null {
+  if (action === 'pause') {
+    return 'paused';
+  }
+
+  if (action === 'resume') {
+    return 'active';
+  }
+
+  return action === 'cancel' ? 'cancelled' : null;
+}
+
 async function handleFileDelete(
   entry: ProjectEntry,
   body: Record<string, unknown>,
@@ -680,19 +726,34 @@ async function handleRunStep(request: IncomingMessage, response: ServerResponse,
     return;
   }
 
+  const force = body.force === true;
+  const existing = readRun(runFile(entry.info.dir, runId));
+
+  if (existing === null) {
+    sendJson(response, 404, { error: `Запуск "${runId}" не найден` });
+
+    return;
+  }
+
+  if (!force && existing.control !== 'active') {
+    sendJson(response, 409, { error: existing.control === 'paused' ? 'Запуск на паузе' : 'Запуск отменён' });
+
+    return;
+  }
+
   try {
     const run = updateRunStep(entry.info.dir, runId, stepId, {
       status,
       agent: asString(body.agent),
       note: asString(body.note) ?? undefined,
       matrix: parseMatrix(body.matrix),
-    });
+    }, { force });
 
     sendJson(response, 200, run);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
 
-    sendJson(response, 404, { error: message });
+    sendJson(response, 400, { error: message });
   }
 }
 

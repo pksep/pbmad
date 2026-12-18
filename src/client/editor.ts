@@ -9,6 +9,11 @@ export interface EditorElements {
   empty: HTMLElement;
 }
 
+interface TextRange {
+  start: number;
+  end: number;
+}
+
 export class Editor {
   private readonly elements: EditorElements;
   private readonly onInput: (text: string) => void;
@@ -58,19 +63,19 @@ export class Editor {
     this.renderPreview();
   }
 
-  public revealSection(stepId: string): void {
+  public revealStep(stepId: string): void {
     const input = this.elements.input;
-    const start = sectionStart(input.value, stepId);
+    const text = input.value;
+    const range = stepEntryRange(text, stepId) ?? sectionRange(text, stepId);
 
-    if (start === null) {
+    if (range === null) {
       return;
     }
 
-    const end = sectionEnd(input.value, start);
     const lineHeight = Number.parseFloat(window.getComputedStyle(input).lineHeight) || 20;
 
-    input.setSelectionRange(start, end);
-    input.scrollTop = Math.max(0, countLines(input.value, start) * lineHeight - lineHeight * 2);
+    input.setSelectionRange(range.start, range.end);
+    input.scrollTop = Math.max(0, countLines(text, range.start) * lineHeight - lineHeight * 2);
 
     const heading = Array.from(this.elements.preview.querySelectorAll('h2')).find(
       (item) => item.textContent?.trim() === stepId,
@@ -86,23 +91,41 @@ export class Editor {
   }
 }
 
-function sectionStart(text: string, stepId: string): number | null {
-  const escaped = stepId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`^##\\s+${escaped}\\s*$`, 'm').exec(text);
+function stepEntryRange(text: string, stepId: string): TextRange | null {
+  const escaped = escapeRegExp(stepId);
+  const match = new RegExp(`^[ \\t]*-[ \\t]+id:[ \\t]*${escaped}[ \\t]*$`, 'm').exec(text);
 
-  return match === null ? null : match.index;
+  if (match === null) {
+    return null;
+  }
+
+  const lineBreak = text.indexOf('\n', match.index);
+  const rest = lineBreak === -1 ? '' : text.slice(lineBreak + 1);
+  const next = new RegExp('^[ \\t]*-[ \\t]+id:|^---[ \\t]*$', 'm').exec(rest);
+
+  return { start: match.index, end: next === null ? text.length : lineBreak + 1 + next.index };
 }
 
-function sectionEnd(text: string, start: number): number {
-  const lineBreak = text.indexOf('\n', start);
+function sectionRange(text: string, stepId: string): TextRange | null {
+  const match = new RegExp(`^##\\s+${escapeRegExp(stepId)}\\s*$`, 'm').exec(text);
+
+  if (match === null) {
+    return null;
+  }
+
+  const lineBreak = text.indexOf('\n', match.index);
 
   if (lineBreak === -1) {
-    return text.length;
+    return { start: match.index, end: text.length };
   }
 
   const next = /^##\s+/m.exec(text.slice(lineBreak + 1));
 
-  return next === null ? text.length : lineBreak + 1 + next.index;
+  return { start: match.index, end: next === null ? text.length : lineBreak + 1 + next.index };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function countLines(text: string, until: number): number {

@@ -13,6 +13,10 @@ export type ModelTier = 'strong' | 'balanced' | 'cheap';
 
 export type FileKind = 'rule' | 'pipeline';
 
+export type RunStatus = StepStatus | 'paused';
+
+export type RunControl = 'active' | 'paused' | 'cancelled';
+
 export interface PipelineStep {
   id: string;
   name: string;
@@ -64,7 +68,8 @@ export interface RunStepState {
 export interface Run {
   id: string;
   pipeline: string;
-  status: StepStatus;
+  status: RunStatus;
+  control: RunControl;
   startedAt: string;
   updatedAt: string;
   steps: Record<string, RunStepState>;

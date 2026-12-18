@@ -1,12 +1,21 @@
 import type { FileKind, ProjectSnapshot } from '../shared/types.js';
+import { agentAvatar } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
-import { documentIcon, TIER_COLORS } from './icons.js';
+import { documentIcon, uiIcon } from './icons.js';
 import { latestRun } from './selectors.js';
+
+export type SectionId = 'pipelines' | 'rules' | 'agents';
 
 export interface SidebarCallbacks {
   onSelectPipeline: (id: string) => void;
   onSelectFile: (file: string) => void;
   onCreate: (kind: FileKind) => void;
+  onToggle: (section: SectionId) => void;
+}
+
+export interface SidebarOptions {
+  collapsed: Readonly<Record<string, boolean>>;
+  activities: ReadonlyMap<string, string>;
 }
 
 interface SidebarSection {
@@ -20,6 +29,7 @@ export function renderSidebar(
   selectedPipelineId: string | null,
   openFile: string | null,
   callbacks: SidebarCallbacks,
+  options: SidebarOptions,
 ): void {
   if (snapshot === null) {
     container.replaceChildren(textSpan('sidebar__hint', 'Загрузка…'));
@@ -27,7 +37,7 @@ export function renderSidebar(
     return;
   }
 
-  const pipelines = createSection('Пайплайны', () => callbacks.onCreate('pipeline'));
+  const pipelines = createSection('pipelines', 'Пайплайны', options, callbacks, () => callbacks.onCreate('pipeline'));
 
   for (const pipeline of snapshot.pipelines) {
     const run = latestRun(snapshot, pipeline.id);
@@ -40,10 +50,10 @@ export function renderSidebar(
   }
 
   if (snapshot.pipelines.length === 0) {
-    pipelines.list.append(textSpan('sidebar__hint', 'Нет пайплайнов в .pbmad/pipelines'));
+    pipelines.list.append(textSpan('sidebar__hint', 'Нет пайплайнов'));
   }
 
-  const rules = createSection('Правила', () => callbacks.onCreate('rule'));
+  const rules = createSection('rules', 'Правила', options, callbacks, () => callbacks.onCreate('rule'));
 
   for (const rule of snapshot.rules) {
     const button = createButton(rule.file === openFile);
@@ -55,14 +65,16 @@ export function renderSidebar(
     rules.list.append(wrap(button));
   }
 
-  const agents = createSection('Агенты');
+  const agents = createSection('agents', 'Агенты', options, callbacks);
 
   for (const agent of snapshot.agents) {
     const button = createButton(agent.file === openFile);
-    const dot = element('i', 'agent__dot');
+    const avatar = element('span', 'avatar avatar--28');
+    const text = element('span', 'sidebar__text');
 
-    dot.style.background = TIER_COLORS[agent.model] ?? '#8b949e';
-    button.append(dot, textSpan('sidebar__name', agent.name));
+    avatar.innerHTML = agentAvatar(agent.id);
+    text.append(textSpan('sidebar__name', agent.name), textSpan('sidebar__meta', options.activities.get(agent.id) ?? 'отдыхает'));
+    button.append(avatar, text);
     button.title = `${agent.model} · ${agent.role}`;
     button.addEventListener('click', () => callbacks.onSelectFile(agent.file));
     agents.list.append(wrap(button));
@@ -71,12 +83,27 @@ export function renderSidebar(
   container.replaceChildren(pipelines.root, rules.root, agents.root);
 }
 
-function createSection(title: string, onCreate?: () => void): SidebarSection {
+function createSection(
+  id: SectionId,
+  title: string,
+  options: SidebarOptions,
+  callbacks: SidebarCallbacks,
+  onCreate?: () => void,
+): SidebarSection {
   const root = element('section', 'sidebar__section');
   const head = element('div', 'sidebar__head');
+  const toggle = element('button', 'sidebar__toggle');
+  const chevron = element('span', 'sidebar__chevron');
   const list = element('ul', 'sidebar__list');
+  const isCollapsed = options.collapsed[id] === true;
 
-  head.append(textSpan('sidebar__title', title));
+  chevron.innerHTML = uiIcon('chevron');
+  toggle.type = 'button';
+  toggle.title = isCollapsed ? 'Развернуть' : 'Свернуть';
+  toggle.setAttribute('aria-expanded', String(!isCollapsed));
+  toggle.append(chevron, textSpan('sidebar__title', title));
+  toggle.addEventListener('click', () => callbacks.onToggle(id));
+  head.append(toggle);
 
   if (onCreate !== undefined) {
     const add = iconButton('plus', `Создать: ${title.toLowerCase()}`);
@@ -86,6 +113,7 @@ function createSection(title: string, onCreate?: () => void): SidebarSection {
     head.append(add);
   }
 
+  list.classList.toggle('is-collapsed', isCollapsed);
   root.append(head, list);
 
   return { root, list };

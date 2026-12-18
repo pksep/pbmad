@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { createRun, listRuns, readRun, runFile, updateRunStep } from '../src/core/runs.js';
+import { createRun, listRuns, readRun, runFile, setRunControl, updateRunStep } from '../src/core/runs.js';
 import type { Pipeline } from '../src/shared/types.js';
 
 const PIPELINE: Pipeline = {
@@ -86,4 +86,42 @@ test('обновление несуществующего запуска выб�
   const dir = createDir();
 
   assert.throws(() => updateRunStep(dir, 'missing', 'build', { status: 'success' }), /не найден/);
+});
+
+test('пауза блокирует обновления шагов, пока её не снять', () => {
+  const dir = createDir();
+
+  createRun(dir, PIPELINE, 'run-4');
+  updateRunStep(dir, 'run-4', 'build', { status: 'in_progress', agent: 'dev' });
+
+  const paused = setRunControl(dir, 'run-4', 'paused');
+
+  assert.equal(paused.status, 'paused');
+  assert.throws(() => updateRunStep(dir, 'run-4', 'build', { status: 'success' }), /на паузе/);
+
+  const forced = updateRunStep(dir, 'run-4', 'build', { status: 'success' }, { force: true });
+
+  assert.equal(forced.status, 'paused');
+  assert.equal(setRunControl(dir, 'run-4', 'active').status, 'queued');
+});
+
+test('отмена завершает запуск и закрывает его для обновлений', () => {
+  const dir = createDir();
+
+  createRun(dir, PIPELINE, 'run-5');
+  updateRunStep(dir, 'run-5', 'build', { status: 'in_progress' });
+
+  assert.equal(setRunControl(dir, 'run-5', 'cancelled').status, 'cancelled');
+  assert.throws(() => updateRunStep(dir, 'run-5', 'build', { status: 'success' }), /отменён/);
+  assert.throws(() => setRunControl(dir, 'run-5', 'active'), /уже отменён/);
+});
+
+test('завершённый запуск нельзя поставить на паузу', () => {
+  const dir = createDir();
+
+  createRun(dir, PIPELINE, 'run-6');
+  updateRunStep(dir, 'run-6', 'build', { status: 'success' });
+  updateRunStep(dir, 'run-6', 'approve', { status: 'success' });
+
+  assert.throws(() => setRunControl(dir, 'run-6', 'paused'), /уже завершён/);
 });

@@ -1,22 +1,17 @@
-import type { StepStatus } from '../shared/types.js';
+import type { RunStatus, StepStatus } from '../shared/types.js';
 
-export const STATUS_LABELS: Record<StepStatus, string> = {
+export const STATUS_LABELS: Record<RunStatus, string> = {
   queued: 'ожидает',
   in_progress: 'выполняется',
   waiting: 'ждёт подтверждения',
+  paused: 'на паузе',
   success: 'успешно',
   failure: 'ошибка',
   skipped: 'пропущен',
   cancelled: 'отменён',
 };
 
-export const TIER_COLORS: Record<string, string> = {
-  strong: '#a371f7',
-  balanced: '#58a6ff',
-  cheap: '#3fb950',
-};
-
-export function statusIcon(status: StepStatus): string {
+export function statusIcon(status: RunStatus): string {
   switch (status) {
     case 'success':
       return svg(
@@ -35,6 +30,11 @@ export function statusIcon(status: StepStatus): string {
       );
     case 'waiting':
       return svg('<circle cx="8" cy="8" r="4" fill="#d29922"/>');
+    case 'paused':
+      return svg(
+        '<circle cx="8" cy="8" r="7" fill="#d29922"/>' +
+          '<path d="M6 5v6M10 5v6" stroke="#0d1117" stroke-width="1.8" stroke-linecap="round"/>',
+      );
     case 'skipped':
       return svg(
         '<circle cx="8" cy="8" r="6.5" fill="none" stroke="#6e7681" stroke-width="1.5"/>' +
@@ -76,6 +76,12 @@ const UI_ICON_BODIES = {
   plus: '<path d="M8 3v10M3 8h10"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
   check: '<path d="M3 8.5l3 3 7-7"/>',
+  fit: '<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>',
+  hand:
+    '<path d="M5 9V4.2a1 1 0 0 1 2 0V8M7 8V3a1 1 0 0 1 2 0v5M9 8V3.6a1 1 0 0 1 2 0V8M11 8.5V5.6a1 1 0 0 1 2 0V10c0 2.5-1.6 4-4 4-1.8 0-2.9-.8-3.7-2.2L3.4 9.3a.9.9 0 0 1 1.5-1L6 9.8L5 9"/>',
+  pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
+  stop: '<rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor"/>',
+  chevron: '<path d="M4.5 6.5L8 10l3.5-3.5"/>',
 } as const;
 
 export type UiIconName = keyof typeof UI_ICON_BODIES;

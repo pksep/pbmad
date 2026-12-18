@@ -1,4 +1,5 @@
 import {
+  controlRun,
   createFile,
   deleteFile,
   fetchFile,
@@ -9,12 +10,14 @@ import {
   startRun,
   updateStep,
 } from './api.js';
-import { element, formatDateTime, icon, iconButton, textSpan } from './dom.js';
+import { agentActivity } from './activities.js';
+import { agentAvatar } from './avatar.js';
+import { element, icon, iconButton, textSpan } from './dom.js';
 import { Editor, type EditorMode } from './editor.js';
 import { renderGraph, type GraphSize } from './graph.js';
-import { STATUS_LABELS, TIER_COLORS, saveStatusIcon, uiIcon, type SaveState, type UiIconName } from './icons.js';
-import { STATUS_OPTIONS, latestRun } from './selectors.js';
-import { renderSidebar } from './sidebar.js';
+import { STATUS_LABELS, saveStatusIcon, uiIcon, type SaveState, type UiIconName } from './icons.js';
+import { STATUS_OPTIONS, isRunActive, latestRun } from './selectors.js';
+import { renderSidebar, type SectionId } from './sidebar.js';
 import { isRecord } from '../shared/guards.js';
 import type {
   AgentProfile,
@@ -71,6 +74,8 @@ const EDITOR_MODES: ReadonlyArray<{ mode: EditorMode; label: string; icon: UiIco
 
 const EDITABLE_FILE_PATTERN = /^(rules|pipelines)\/.+\.md$/i;
 
+const SIDEBAR_STORAGE_KEY = 'pbmad.sidebar.collapsed';
+
 const state: AppState = {
   projects: [],
   projectId: null,
@@ -95,6 +100,8 @@ let refreshTimer: number | null = null;
 let saveChain: Promise<void> = Promise.resolve();
 let zoom = 1;
 let sideOpen = true;
+let panMode = false;
+let collapsedSections: Record<string, boolean> = loadCollapsed();
 let graphSize: GraphSize = { width: 0, height: 0 };
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -191,6 +198,57 @@ function pipelineIdOf(path: string): string {
   return name.replace(/\.md$/i, '');
 }
 
+function loadCollapsed(): Record<string, boolean> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) ?? '{}');
+    const result: Record<string, boolean> = {};
+
+    if (!isRecord(parsed)) {
+      return result;
+    }
+
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value === true) {
+        result[key] = true;
+      }
+    }
+
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function toggleSection(section: SectionId): void {
+  collapsedSections[section] = collapsedSections[section] !== true;
+
+  try {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, JSON.stringify(collapsedSections));
+  } catch {
+    // Хранилище недоступно — состояние просто не сохранится.
+  }
+
+  renderAll();
+}
+
+function currentActivities(): Map<string, string> {
+  const result = new Map<string, string>();
+  const snapshot = state.snapshot;
+
+  if (snapshot === null) {
+    return result;
+  }
+
+  const pipeline = selectedPipeline();
+  const run = pipeline === null ? null : latestRun(snapshot, pipeline.id);
+
+  for (const agent of snapshot.agents) {
+    result.set(agent.id, agentActivity(agent, pipeline, run));
+  }
+
+  return result;
+}
+
 function renderAll(): void {
   const snapshot = state.snapshot;
 
@@ -199,17 +257,27 @@ function renderAll(): void {
   if (snapshot === null) {
     byId('sidebar').replaceChildren(textSpan('sidebar__hint', state.projects.length === 0 ? 'Нет проектов' : 'Загрузка…'));
   } else {
-    renderSidebar(byId('sidebar'), snapshot, state.selectedPipelineId, state.openFile, {
-      onSelectPipeline: (id) => {
-        void selectPipeline(id);
+    renderSidebar(
+      byId('sidebar'),
+      snapshot,
+      state.selectedPipelineId,
+      state.openFile,
+      {
+        onSelectPipeline: (id) => {
+          void selectPipeline(id);
+        },
+        onSelectFile: (file) => {
+          void openFile(file);
+        },
+        onCreate: (kind) => {
+          openCreateForm(kind);
+        },
+        onToggle: (section) => {
+          toggleSection(section);
+        },
       },
-      onSelectFile: (file) => {
-        void openFile(file);
-      },
-      onCreate: (kind) => {
-        openCreateForm(kind);
-      },
-    });
+      { collapsed: collapsedSections, activities: currentActivities() },
+    );
   }
 
   renderHeader();
@@ -262,18 +330,44 @@ function renderHeader(): void {
   const top = element('div', 'pipeline__top');
   const title = element('div', 'pipeline__title');
   const heading = element('h1');
-  const startButton = iconButton('play', 'Запустить');
+  const controls = element('div', 'pipeline__controls');
   const meta = element('div', 'pipeline__meta');
-  const runBar = element('div', 'runbar');
 
   heading.textContent = pipeline.name;
   heading.title = pipeline.when;
   title.append(icon(run?.status ?? 'queued'), heading);
-  startButton.classList.add('icon-button--primary');
-  startButton.addEventListener('click', () => {
-    void handleStartRun();
-  });
-  top.append(title, startButton);
+
+  if (run !== null) {
+    const states = Object.values(run.steps);
+    const done = states.filter((step) => step.status === 'success' || step.status === 'skipped').length;
+
+    title.append(textSpan('pipeline__progress', `${done}/${states.length}`));
+  }
+
+  if (run !== null && isRunActive(run)) {
+    const isPaused = run.control === 'paused';
+    const toggle = iconButton(isPaused ? 'play' : 'pause', isPaused ? 'Продолжить' : 'Пауза');
+    const cancel = iconButton('stop', 'Отменить запуск');
+
+    cancel.classList.add('icon-button--danger');
+    toggle.addEventListener('click', () => {
+      void handleRunControl(run.id, isPaused ? 'resume' : 'pause');
+    });
+    cancel.addEventListener('click', () => {
+      void handleRunControl(run.id, 'cancel');
+    });
+    controls.append(textSpan('pipeline__status', STATUS_LABELS[run.status]), toggle, cancel);
+  } else {
+    const startButton = iconButton('play', 'Запустить');
+
+    startButton.classList.add('icon-button--primary');
+    startButton.addEventListener('click', () => {
+      void handleStartRun();
+    });
+    controls.append(startButton);
+  }
+
+  top.append(title, controls);
 
   for (const ruleId of pipeline.rules) {
     const rule = snapshot.rules.find((item) => item.id === ruleId);
@@ -290,24 +384,9 @@ function renderHeader(): void {
     meta.append(chip);
   }
 
-  if (run === null) {
-    runBar.append(textSpan('runbar__empty', 'Запусков нет'));
-  } else {
-    const states = Object.values(run.steps);
-    const done = states.filter((step) => step.status === 'success' || step.status === 'skipped').length;
-
-    runBar.title = `Запущен ${formatDateTime(run.startedAt)}`;
-    runBar.append(
-      icon(run.status),
-      textSpan('runbar__id', run.id),
-      textSpan('runbar__status', STATUS_LABELS[run.status]),
-      textSpan('runbar__progress', `${done}/${states.length}`),
-    );
-  }
-
   const problems = snapshot.problems.filter((problem) => problem.file === pipeline.file);
 
-  container.replaceChildren(top, meta, runBar);
+  container.replaceChildren(top, meta);
 
   if (problems.length > 0) {
     container.append(renderProblems(problems));
@@ -343,11 +422,19 @@ function renderGraphArea(): void {
   const scrollLeft = container.scrollLeft;
   const scrollTop = container.scrollTop;
 
-  graphSize = renderGraph(container, pipeline, agents, latestRun(snapshot, pipeline.id), state.selectedStepId, {
-    onSelectStep: (stepId) => {
-      void selectStep(stepId);
+  graphSize = renderGraph(
+    container,
+    pipeline,
+    agents,
+    latestRun(snapshot, pipeline.id),
+    state.selectedStepId,
+    {
+      onSelectStep: (stepId) => {
+        void selectStep(stepId);
+      },
     },
-  });
+    currentActivities(),
+  );
 
   container.scrollLeft = scrollLeft;
   container.scrollTop = scrollTop;
@@ -443,6 +530,54 @@ function initSideToggle(): void {
   applySide();
 }
 
+function initPan(): void {
+  const graph = byId('graph');
+  const toggle = byId('pan-toggle');
+  let dragging = false;
+  let startX = 0;
+  let startY = 0;
+  let startLeft = 0;
+  let startTop = 0;
+
+  toggle.addEventListener('click', () => {
+    panMode = !panMode;
+    toggle.classList.toggle('is-active', panMode);
+    graph.classList.toggle('is-pannable', panMode);
+  });
+
+  graph.addEventListener('mousedown', (event: MouseEvent) => {
+    if (!panMode || event.button !== 0) {
+      return;
+    }
+
+    dragging = true;
+    startX = event.clientX;
+    startY = event.clientY;
+    startLeft = graph.scrollLeft;
+    startTop = graph.scrollTop;
+    graph.classList.add('is-panning');
+    event.preventDefault();
+  });
+
+  window.addEventListener('mousemove', (event: MouseEvent) => {
+    if (!dragging) {
+      return;
+    }
+
+    graph.scrollLeft = startLeft - (event.clientX - startX);
+    graph.scrollTop = startTop - (event.clientY - startY);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!dragging) {
+      return;
+    }
+
+    dragging = false;
+    graph.classList.remove('is-panning');
+  });
+}
+
 function initProjectSwitch(): void {
   const select = byId<HTMLSelectElement>('project-switch');
 
@@ -503,11 +638,11 @@ function renderInspector(): void {
   } else if (agent === null) {
     rows.append(inspectorRow('Агент', `${step.agent ?? 'не указан'} — профиль не найден`));
   } else {
-    const dot = element('i', 'agent__dot');
+    const avatar = element('span', 'avatar avatar--20');
     const value = element('span', 'inspector__value');
 
-    dot.style.background = TIER_COLORS[agent.model] ?? '#8b949e';
-    value.append(dot, document.createTextNode(`${agent.name} · ${agent.model}`));
+    avatar.innerHTML = agentAvatar(agent.id);
+    value.append(avatar, document.createTextNode(`${agent.name} · ${agent.model}`));
     rows.append(inspectorRow('Агент', value));
   }
 
@@ -840,7 +975,7 @@ async function selectStep(stepId: string | null): Promise<void> {
 
   if (stepId !== null && pipeline !== null && state.openFile === pipeline.file) {
     showSide();
-    editor.revealSection(stepId);
+    editor.revealStep(stepId);
   }
 }
 
@@ -1053,6 +1188,21 @@ async function handleStatusChange(stepId: string, status: StepStatus): Promise<v
   }
 }
 
+async function handleRunControl(runId: string, action: 'pause' | 'resume' | 'cancel'): Promise<void> {
+  const projectId = state.projectId;
+
+  if (projectId === null) {
+    return;
+  }
+
+  try {
+    await controlRun(projectId, runId, action);
+    await refreshState();
+  } catch (error) {
+    notify(`Не удалось изменить запуск: ${messageOf(error)}`, 'error');
+  }
+}
+
 function parseChange(data: string): ChangeEvent | null {
   try {
     const parsed: unknown = JSON.parse(data);
@@ -1148,10 +1298,13 @@ async function init(): Promise<void> {
 
   byId('toggle-side').innerHTML = uiIcon('panel');
   byId('project-close').innerHTML = uiIcon('close');
+  byId('zoom-fit').innerHTML = uiIcon('fit');
+  byId('pan-toggle').innerHTML = uiIcon('hand');
 
   editor.showEmpty();
   initSplitter();
   initZoom();
+  initPan();
   initSideToggle();
   initProjectSwitch();
   connectEvents();

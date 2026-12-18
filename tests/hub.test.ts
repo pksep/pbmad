@@ -193,3 +193,55 @@ test('создание и удаление правил и пайплайнов'
     await handle.close();
   }
 });
+
+test('управление запуском через API', async () => {
+  const root = createProject('control');
+  const handle = await startServer({ port: 0, stateFile: null });
+
+  try {
+    const added = await call(`${handle.url}api/projects`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ root }),
+    });
+    const id = projectId(added.data);
+    const control = (action: string): Promise<{ status: number; data: unknown }> =>
+      call(`${handle.url}api/runs/control`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ project: id, runId: 'run-1', action }),
+      });
+
+    const started = await call(`${handle.url}api/runs/start`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ project: id, pipeline: 'demo', id: 'run-1' }),
+    });
+
+    assert.equal(started.status, 201);
+
+    const paused = await control('pause');
+
+    assert.equal(paused.status, 200);
+    assert.ok(isRecord(paused.data) && paused.data.status === 'paused');
+
+    const blocked = await call(`${handle.url}api/runs/step`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ project: id, runId: 'run-1', step: 'build', status: 'in_progress' }),
+    });
+
+    assert.equal(blocked.status, 409);
+
+    const resumed = await control('resume');
+
+    assert.equal(resumed.status, 200);
+    assert.ok(isRecord(resumed.data) && resumed.data.status === 'queued');
+
+    const cancelled = await control('cancel');
+
+    assert.ok(isRecord(cancelled.data) && cancelled.data.status === 'cancelled');
+  } finally {
+    await handle.close();
+  }
+});

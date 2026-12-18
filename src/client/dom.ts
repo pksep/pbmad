@@ -1,4 +1,4 @@
-import type { StepStatus } from '../shared/types.js';
+import type { RunStatus } from '../shared/types.js';
 import { statusIcon, uiIcon, type UiIconName } from './icons.js';
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): HTMLElementTagNameMap[K] {
@@ -19,7 +19,7 @@ export function textSpan(className: string, text: string): HTMLSpanElement {
   return node;
 }
 
-export function icon(status: StepStatus): HTMLElement {
+export function icon(status: RunStatus): HTMLElement {
   const wrapper = element('span', `status status--${status}`);
 
   wrapper.innerHTML = statusIcon(status);

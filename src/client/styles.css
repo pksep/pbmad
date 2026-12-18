@@ -217,6 +217,35 @@ select {
   padding: 0 4px 6px 8px;
 }
 
+.sidebar__toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.sidebar__toggle:hover {
+  background: var(--hover);
+}
+
+.sidebar__chevron {
+  display: inline-flex;
+  color: var(--fg-muted);
+  transition: transform 0.12s;
+}
+
+.sidebar__toggle[aria-expanded='false'] .sidebar__chevron {
+  transform: rotate(-90deg);
+}
+
+.sidebar__list.is-collapsed {
+  display: none;
+}
+
 .sidebar__title {
   color: var(--fg-muted);
   font-size: 12px;
@@ -296,6 +325,14 @@ select {
   white-space: nowrap;
 }
 
+.sidebar__meta {
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sidebar__glyph {
   display: inline-flex;
   flex: none;
@@ -345,6 +382,25 @@ select {
   white-space: nowrap;
 }
 
+.pipeline__progress {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pipeline__controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.pipeline__status {
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
 .pipeline__meta {
   display: flex;
   flex-wrap: wrap;
@@ -365,34 +421,6 @@ select {
 
 .chip:hover {
   border-color: var(--accent);
-}
-
-.runbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-  font-size: 13px;
-}
-
-.runbar__id {
-  font-weight: 600;
-}
-
-.runbar__status,
-.runbar__progress,
-.runbar__empty {
-  color: var(--fg-muted);
-}
-
-.runbar__progress {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
 }
 
 .problems {
@@ -454,6 +482,15 @@ select {
   overflow: auto;
 }
 
+.graph.is-pannable {
+  cursor: grab;
+}
+
+.graph.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .graph__sizer {
   position: relative;
   flex: none;
@@ -498,6 +535,18 @@ select {
   min-width: 42px;
   text-align: center;
   color: var(--fg-muted);
+}
+
+.zoom .icon-button {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.zoom .icon-button.is-active {
+  background: var(--active);
+  color: var(--accent);
 }
 
 .edges {
@@ -638,13 +687,34 @@ select {
   white-space: nowrap;
 }
 
-.agent__dot {
-  display: inline-block;
+.avatar {
+  display: inline-flex;
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--neutral);
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.avatar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.avatar--18 {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+
+.avatar--20 {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.avatar--28 {
+  width: 28px;
+  height: 28px;
 }
 
 .agent__name {

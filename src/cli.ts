@@ -4,10 +4,19 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
-import { STEP_STATUSES, createRun, isStepStatus, listRuns, readRun, runFile, updateRunStep } from './core/runs.js';
+import {
+  STEP_STATUSES,
+  createRun,
+  isStepStatus,
+  listRuns,
+  readRun,
+  runFile,
+  setRunControl,
+  updateRunStep,
+} from './core/runs.js';
 import { defaultStateFile, startServer, type ServerHandle } from './server/server.js';
 import { isRecord } from './shared/guards.js';
-import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, StepStatus } from './shared/types.js';
+import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, RunControl, StepStatus } from './shared/types.js';
 
 const TEMPLATE_DIR = fileURLToPath(new URL('../templates/starter/', import.meta.url));
 const DEFAULT_PORT = 4173;
@@ -40,8 +49,18 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad run start <pipeline> [--id <id>] [--dir <path>]
       Начать запуск пайплайна.
 
-  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>]
+  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--force]
       Обновить состояние шага. Статусы: ${STEP_STATUSES.join(', ')}.
+      На паузе и после отмены обновления отклоняются; --force обходит это.
+
+  pbmad run pause <run> [--dir <path>]
+      Поставить запуск на паузу.
+
+  pbmad run resume <run> [--dir <path>]
+      Снять паузу.
+
+  pbmad run cancel <run> [--dir <path>]
+      Отменить запуск.
 
   pbmad run show [<run>] [--dir <path>]
       Показать состояние запуска (по умолчанию — последнего).
@@ -447,6 +466,12 @@ function commandRun(command: string[], flags: Map<string, string | boolean>): nu
     return runShow(dir, command[1]);
   }
 
+  if (action === 'pause' || action === 'resume' || action === 'cancel') {
+    const control: RunControl = action === 'pause' ? 'paused' : action === 'resume' ? 'active' : 'cancelled';
+
+    return runControl(dir, command[1], control);
+  }
+
   console.log(USAGE);
 
   return 1;
@@ -481,9 +506,21 @@ function runStep(dir: string, args: string[], flags: Map<string, string | boolea
     agent: flagText(flags, 'agent'),
     note: flagText(flags, 'note') ?? undefined,
     matrix: parseMatrixFlag(flagText(flags, 'matrix')),
-  });
+  }, { force: flags.get('force') === true });
 
   console.log(`${run.id} / ${stepId}: ${status}. Запуск: ${run.status}.`);
+
+  return 0;
+}
+
+function runControl(dir: string, runId: string | undefined, control: RunControl): number {
+  if (runId === undefined) {
+    throw new Error('Укажите id запуска');
+  }
+
+  const run = setRunControl(dir, runId, control);
+
+  console.log(`${run.id}: ${run.status}`);
 
   return 0;
 }

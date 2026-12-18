@@ -18,6 +18,8 @@ const STEP_STATUSES: readonly string[] = [
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
+const RUN_CONTROLS: readonly string[] = ['active', 'paused', 'cancelled'];
+
 async function request(url: string, init?: RequestInit): Promise<unknown> {
   const response = await fetch(url, init);
   const text = await response.text();
@@ -144,6 +146,20 @@ export async function updateStep(projectId: string, runId: string, stepId: strin
   return expectRun(data);
 }
 
+export async function controlRun(
+  projectId: string,
+  runId: string,
+  action: 'pause' | 'resume' | 'cancel',
+): Promise<Run> {
+  const data = await request('/api/runs/control', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId, runId, action }),
+  });
+
+  return expectRun(data);
+}
+
 function expectRun(data: unknown): Run {
   if (!isRun(data)) {
     throw new Error('Некорректный ответ сервера запусков');
@@ -223,7 +239,9 @@ function isRun(value: unknown): value is Run {
     typeof value.id === 'string' &&
     typeof value.pipeline === 'string' &&
     typeof value.status === 'string' &&
-    STEP_STATUSES.includes(value.status) &&
+    (STEP_STATUSES.includes(value.status) || value.status === 'paused') &&
+    typeof value.control === 'string' &&
+    RUN_CONTROLS.includes(value.control) &&
     typeof value.startedAt === 'string' &&
     typeof value.updatedAt === 'string' &&
     isRecord(value.steps)

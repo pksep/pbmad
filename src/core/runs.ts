@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { asString } from './values.js';
 import { isRecord } from '../shared/guards.js';
-import type { Pipeline, Run, RunStepState, StepStatus } from '../shared/types.js';
+import type { Pipeline, Run, RunControl, RunStatus, RunStepState, StepStatus } from '../shared/types.js';
 
 export const STEP_STATUSES: readonly StepStatus[] = [
   'queued',
@@ -19,6 +19,8 @@ const TERMINAL_STATUSES: readonly StepStatus[] = ['success', 'failure', 'skipped
 
 const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 
+const RUN_CONTROLS: readonly RunControl[] = ['active', 'paused', 'cancelled'];
+
 export interface StepPatch {
   status: StepStatus;
   agent?: string | null;
@@ -26,31 +28,41 @@ export interface StepPatch {
   matrix?: Record<string, StepStatus>;
 }
 
+export interface StepOptions {
+  force?: boolean;
+}
+
 export function isStepStatus(value: unknown): value is StepStatus {
   return typeof value === 'string' && STEP_STATUSES.includes(value as StepStatus);
+}
+
+export function isRunControl(value: unknown): value is RunControl {
+  return typeof value === 'string' && RUN_CONTROLS.includes(value as RunControl);
+}
+
+export function isRunFinished(run: Run): boolean {
+  const statuses = Object.values(run.steps).map((step) => step.status);
+
+  return statuses.length > 0 && statuses.every((status) => TERMINAL_STATUSES.includes(status));
 }
 
 export function emptyStepState(): RunStepState {
   return { status: 'queued', agent: null, note: '', startedAt: null, finishedAt: null, matrix: {} };
 }
 
-export function deriveRunStatus(run: Run): StepStatus {
+export function deriveRunStatus(run: Run): RunStatus {
+  if (run.control === 'cancelled') {
+    return 'cancelled';
+  }
+
   const statuses = Object.values(run.steps).map((step) => step.status);
 
   if (statuses.length === 0) {
-    return 'queued';
+    return run.control === 'paused' ? 'paused' : 'queued';
   }
 
   if (statuses.includes('failure')) {
     return 'failure';
-  }
-
-  if (statuses.includes('in_progress')) {
-    return 'in_progress';
-  }
-
-  if (statuses.includes('waiting')) {
-    return 'waiting';
   }
 
   if (statuses.every((status) => TERMINAL_STATUSES.includes(status))) {
@@ -59,6 +71,18 @@ export function deriveRunStatus(run: Run): StepStatus {
     }
 
     return statuses.includes('cancelled') ? 'cancelled' : 'skipped';
+  }
+
+  if (run.control === 'paused') {
+    return 'paused';
+  }
+
+  if (statuses.includes('in_progress')) {
+    return 'in_progress';
+  }
+
+  if (statuses.includes('waiting')) {
+    return 'waiting';
   }
 
   return 'queued';
@@ -106,6 +130,7 @@ export function readRun(file: string): Run | null {
     id,
     pipeline,
     status: 'queued',
+    control: isRunControl(parsed.control) ? parsed.control : 'active',
     startedAt: asString(parsed.startedAt) ?? now,
     updatedAt: asString(parsed.updatedAt) ?? now,
     steps,
@@ -178,6 +203,7 @@ export function createRun(dir: string, pipeline: Pipeline, requestedId?: string)
     id,
     pipeline: pipeline.id,
     status: 'queued',
+    control: 'active',
     startedAt: now.toISOString(),
     updatedAt: now.toISOString(),
     steps,
@@ -188,11 +214,27 @@ export function createRun(dir: string, pipeline: Pipeline, requestedId?: string)
   return run;
 }
 
-export function updateRunStep(dir: string, runId: string, stepId: string, patch: StepPatch): Run {
+export function updateRunStep(
+  dir: string,
+  runId: string,
+  stepId: string,
+  patch: StepPatch,
+  options: StepOptions = {},
+): Run {
   const run = readRun(runFile(dir, runId));
 
   if (run === null) {
     throw new Error(`Запуск "${runId}" не найден`);
+  }
+
+  if (options.force !== true) {
+    if (run.control === 'cancelled') {
+      throw new Error(`Запуск "${runId}" отменён`);
+    }
+
+    if (run.control === 'paused') {
+      throw new Error(`Запуск "${runId}" на паузе. Снимите паузу или используйте --force`);
+    }
   }
 
   const previous = run.steps[stepId] ?? emptyStepState();
@@ -208,6 +250,30 @@ export function updateRunStep(dir: string, runId: string, stepId: string, patch:
   };
 
   run.updatedAt = now;
+  run.status = deriveRunStatus(run);
+
+  writeRun(dir, run);
+
+  return run;
+}
+
+export function setRunControl(dir: string, runId: string, control: RunControl): Run {
+  const run = readRun(runFile(dir, runId));
+
+  if (run === null) {
+    throw new Error(`Запуск "${runId}" не найден`);
+  }
+
+  if (run.control === 'cancelled') {
+    throw new Error(`Запуск "${runId}" уже отменён`);
+  }
+
+  if (isRunFinished(run)) {
+    throw new Error(`Запуск "${runId}" уже завершён`);
+  }
+
+  run.control = control;
+  run.updatedAt = new Date().toISOString();
   run.status = deriveRunStatus(run);
 
   writeRun(dir, run);
