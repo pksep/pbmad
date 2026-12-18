@@ -78,10 +78,13 @@ export function renderSidebar(
     const dot = element('i', `activity activity--${activity.kind}`);
 
     setAvatar(avatar, agent, options.projectId);
-    text.append(textSpan('sidebar__name', agent.name), textSpan('sidebar__role', agent.role));
+    const second = element('span', 'sidebar__second');
+
+    second.append(textSpan('sidebar__role', agent.role), status);
+    text.append(textSpan('sidebar__name', agent.name), second);
     status.append(dot, textSpan('sidebar__activity', activity.text));
     status.title = `${ACTIVITY_KIND_LABELS[activity.kind]}: ${activity.text}`;
-    button.append(avatar, text, status);
+    button.append(avatar, text);
     button.title = `${agent.model} · ${agent.role}\n${ACTIVITY_KIND_LABELS[activity.kind]}: ${activity.text}`;
     button.addEventListener('click', () => callbacks.onSelectFile(agent.file));
     agents.list.append(wrap(button));

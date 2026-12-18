@@ -359,7 +359,16 @@ select {
   white-space: nowrap;
 }
 
+.sidebar__second {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .sidebar__role {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   color: var(--fg-muted);
   font-size: 12px;
@@ -372,8 +381,6 @@ select {
   flex: none;
   align-items: center;
   gap: 6px;
-  max-width: 128px;
-  margin-left: auto;
   overflow: hidden;
   color: var(--fg-muted);
   font-size: 12px;
