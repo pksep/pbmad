@@ -10,7 +10,7 @@ import {
   startRun,
   updateStep,
 } from './api.js';
-import { agentActivity } from './activities.js';
+import { agentActivity, type AgentActivity } from './activities.js';
 import { agentAvatar } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
 import { Editor, type EditorMode } from './editor.js';
@@ -231,8 +231,8 @@ function toggleSection(section: SectionId): void {
   renderAll();
 }
 
-function currentActivities(): Map<string, string> {
-  const result = new Map<string, string>();
+function currentActivities(): Map<string, AgentActivity> {
+  const result = new Map<string, AgentActivity>();
   const snapshot = state.snapshot;
 
   if (snapshot === null) {

@@ -1,4 +1,5 @@
 import type { FileKind, ProjectSnapshot } from '../shared/types.js';
+import { ACTIVITY_KIND_LABELS, type AgentActivity } from './activities.js';
 import { agentAvatar } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
 import { documentIcon, uiIcon } from './icons.js';
@@ -15,7 +16,7 @@ export interface SidebarCallbacks {
 
 export interface SidebarOptions {
   collapsed: Readonly<Record<string, boolean>>;
-  activities: ReadonlyMap<string, string>;
+  activities: ReadonlyMap<string, AgentActivity>;
 }
 
 interface SidebarSection {
@@ -71,11 +72,15 @@ export function renderSidebar(
     const button = createButton(agent.file === openFile);
     const avatar = element('span', 'avatar avatar--28');
     const text = element('span', 'sidebar__text');
+    const activity = options.activities.get(agent.id) ?? { kind: 'rest', text: 'отдыхает' };
+    const meta = element('span', 'sidebar__meta');
+    const dot = element('i', `activity activity--${activity.kind}`);
 
     avatar.innerHTML = agentAvatar(agent.id);
-    text.append(textSpan('sidebar__name', agent.name), textSpan('sidebar__meta', options.activities.get(agent.id) ?? 'отдыхает'));
+    meta.append(dot, textSpan('sidebar__activity', activity.text));
+    text.append(textSpan('sidebar__name', agent.name), meta);
     button.append(avatar, text);
-    button.title = `${agent.model} · ${agent.role}`;
+    button.title = `${agent.model} · ${agent.role}\n${ACTIVITY_KIND_LABELS[activity.kind]}: ${activity.text}`;
     button.addEventListener('click', () => callbacks.onSelectFile(agent.file));
     agents.list.append(wrap(button));
   }

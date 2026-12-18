@@ -360,11 +360,35 @@ select {
 }
 
 .sidebar__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   overflow: hidden;
   color: var(--fg-muted);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sidebar__activity {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.activity {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--neutral);
+}
+
+.activity--work {
+  background: var(--success);
+}
+
+.activity--wait {
+  background: var(--attention);
 }
 
 .sidebar__glyph {

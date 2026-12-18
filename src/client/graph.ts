@@ -1,5 +1,6 @@
 import { computeLayout, DEFAULT_LAYOUT_OPTIONS, type GraphLayout, type LayoutInput, type LayoutNode } from '../shared/layout.js';
 import type { AgentProfile, Pipeline, PipelineStep, Run, StepStatus } from '../shared/types.js';
+import { ACTIVITY_KIND_LABELS, type AgentActivity } from './activities.js';
 import { agentAvatar } from './avatar.js';
 import { element, icon } from './dom.js';
 import { STATUS_LABELS } from './icons.js';
@@ -32,7 +33,7 @@ export function renderGraph(
   run: Run | null,
   selectedStepId: string | null,
   callbacks: GraphCallbacks,
-  activities: ReadonlyMap<string, string>,
+  activities: ReadonlyMap<string, AgentActivity>,
 ): GraphSize {
   const inputs: LayoutInput[] = [{ id: START_NODE_ID, needs: [], height: TITLE_HEIGHT }];
 
@@ -143,7 +144,7 @@ function createStepNode(
   run: Run | null,
   selectedStepId: string | null,
   callbacks: GraphCallbacks,
-  activities: ReadonlyMap<string, string>,
+  activities: ReadonlyMap<string, AgentActivity>,
 ): HTMLElement {
   const status = stepStatus(run, step.id);
   const stepState = run?.steps[step.id];
@@ -170,7 +171,7 @@ function createStepNode(
 
   name.textContent = step.name;
   row.append(icon(status), name);
-  card.append(row, createAgentRow(createAgentChip(step, agent, actualAgentId !== step.agent, activities.get(agent?.id ?? '') ?? null)));
+  card.append(row, createAgentRow(createAgentChip(step, agent, actualAgentId !== step.agent, activities.get(agent?.id ?? ''))));
 
   for (const variant of step.matrix) {
     const item = element('div', 'node__item');
@@ -219,7 +220,12 @@ function createAgentRow(chip: HTMLElement): HTMLElement {
   return row;
 }
 
-function createAgentChip(step: PipelineStep, agent: AgentProfile | null, isActual: boolean, activity: string | null): HTMLElement {
+function createAgentChip(
+  step: PipelineStep,
+  agent: AgentProfile | null,
+  isActual: boolean,
+  activity: AgentActivity | undefined,
+): HTMLElement {
   if (step.type === 'gate') {
     const gate = createPlainChip(step.blocking ? 'гейт' : 'на проверке');
 
@@ -247,7 +253,7 @@ function createAgentChip(step: PipelineStep, agent: AgentProfile | null, isActua
   tier.textContent = agent.model;
   chip.append(avatar, name, tier);
   chip.classList.toggle('agent--actual', isActual);
-  chip.title = `${agent.role}\nМодель: ${agent.model}\nСейчас: ${activity ?? '—'}\nНавыки: ${agent.skills.join(', ') || '—'}`;
+  chip.title = `${agent.role}\nМодель: ${agent.model}\nСейчас: ${activity === undefined ? '—' : `${ACTIVITY_KIND_LABELS[activity.kind]}: ${activity.text}`}\nНавыки: ${agent.skills.join(', ') || '—'}`;
 
   return chip;
 }
