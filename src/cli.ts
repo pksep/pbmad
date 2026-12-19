@@ -15,10 +15,12 @@ import {
   updateRunStep,
 } from './core/runs.js';
 import { defaultStateFile, startServer, type ServerHandle } from './server/server.js';
+import { runTourAudit } from './core/tour-audit.js';
 import { isRecord } from './shared/guards.js';
 import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, RunControl, StepStatus } from './shared/types.js';
 
 const TEMPLATE_DIR = fileURLToPath(new URL('../templates/starter/', import.meta.url));
+const TOUR_TEMPLATE_DIR = fileURLToPath(new URL('../templates/erp-tour/', import.meta.url));
 const DEFAULT_PORT = 4173;
 const HUB_TIMEOUT_MS = 1500;
 const HUB_WAIT_ATTEMPTS = 50;
@@ -45,6 +47,12 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
 
   pbmad check [--dir <path>]
       Проверить пайплайны, агентов и правила.
+
+  pbmad tour init [--dir <path>] [--force]
+      Установить переносимый профиль туров ERP.
+
+  pbmad tour audit --client <path> [--dir <path>] [--id <id> | --resume <id>] [--out <path>] [--url <origin>]
+      Запустить аудит туров клиента SEP ERP и сохранить Markdown, JSON и метрики.
 
   pbmad run start <pipeline> [--id <id>] [--dir <path>]
       Начать запуск пайплайна.
@@ -401,6 +409,36 @@ function commandInit(flags: Map<string, string | boolean>): number {
   return 0;
 }
 
+async function commandTour(command: string | undefined, flags: Map<string, string | boolean>): Promise<number> {
+  if (command === 'init') {
+    const target = join(startDirectory(flags), CONFIG_DIR);
+    const result = { created: 0, skipped: 0 };
+    copyTree(TOUR_TEMPLATE_DIR, target, flags.get('force') === true, result);
+    console.log('Профиль туров ERP установлен в ' + target + '. Файлов: ' + result.created
+      + ', пропущено: ' + result.skipped + '.');
+    return 0;
+  }
+
+  if (command !== 'audit') throw new Error('Ожидается «pbmad tour init» или «pbmad tour audit»');
+
+  const client = flagText(flags, 'client');
+  if (!client) throw new Error('Укажите путь к клиенту ERP в --client');
+
+  const url = new URL(flagText(flags, 'url') ?? 'http://localhost:8080');
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
+    || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('В --url нужен адрес ERP без пути, параметров и учётных данных');
+  }
+  return runTourAudit({
+    client,
+    dir: requireProjectDir(flags),
+    id: flagText(flags, 'id') ?? undefined,
+    resume: flagText(flags, 'resume') ?? undefined,
+    output: flagText(flags, 'out') ?? undefined,
+    origin: url.origin
+  });
+}
+
 function writeProjectName(file: string, name: string): void {
   const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
 
@@ -639,6 +677,8 @@ async function main(): Promise<number> {
       return commandList(flags);
     case 'check':
       return commandCheck(flags);
+    case 'tour':
+      return commandTour(command[1], flags);
     case 'run':
       return commandRun(command.slice(1), flags);
     case 'help':

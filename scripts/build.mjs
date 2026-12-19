@@ -22,9 +22,8 @@ await build({
   platform: 'node',
   format: 'esm',
   target: 'node20',
-  packages: 'external',
   sourcemap: true,
-  banner: { js: '#!/usr/bin/env node' },
+  banner: { js: "#!/usr/bin/env node\nimport { createRequire as createPbmadRequire } from 'node:module';\nconst require = createPbmadRequire(import.meta.url);" },
 });
 
 await build({
