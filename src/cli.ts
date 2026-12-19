@@ -1,11 +1,12 @@
 import type { ParsedArgs, HubInfo } from './cli-types.js';
 import { spawn } from 'node:child_process';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
 import { cleanLocalRuns } from './core/retention.js';
+import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
 import {
   listRuns,
@@ -59,13 +60,13 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad tour audit --client <path> [--dir <path>] [--id <id> | --resume <id>] [--out <path>] [--url <origin>]
       Запустить аудит туров клиента SEP ERP и сохранить Markdown, JSON и метрики.
 
-  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--repo <path>] [--client <path>] [--focus <components,...>]
+  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--repo <path>] [--client <path>] [--focus <components,...>] [--no-handoff]
       Начать запуск пайплайна и собрать контекст для его шагов.
 
   pbmad run context <run> <step> [--dir <path>]
       Обновить и вывести контекст шага.
 
-  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--force]
+  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--result <json-file>] [--force]
       Обновить состояние шага. Статусы: ${STEP_STATUSES.join(', ')}.
       На паузе и после отмены обновления отклоняются; --force обходит это.
 
@@ -522,6 +523,7 @@ function runStart(dir: string, pipelineId: string | undefined, flags: Map<string
     repo: flagText(flags, 'repo') ?? undefined,
     client: flagText(flags, 'client') ?? undefined,
     focus: flagText(flags, 'focus')?.split(','),
+    handoff: flags.get('no-handoff') !== true,
   });
 
   console.log(`Запуск создан: ${run.id}`);
@@ -541,9 +543,10 @@ function runStep(dir: string, args: string[], flags: Map<string, string | boolea
 
   const run = updateRunStep(dir, runId, stepId, {
     status,
-    agent: flagText(flags, 'agent'),
+    agent: flagText(flags, 'agent') ?? undefined,
     note: flagText(flags, 'note') ?? undefined,
     matrix: parseMatrixFlag(flagText(flags, 'matrix')),
+    result: readStepResult(flags),
   }, { force: flags.get('force') === true });
 
   console.log(`${run.id} / ${stepId}: ${status}. Запуск: ${run.status}.`);
@@ -553,6 +556,23 @@ function runStep(dir: string, args: string[], flags: Map<string, string | boolea
   }
 
   return 0;
+}
+
+function readStepResult(flags: Map<string, string | boolean>): unknown {
+  if (!flags.has('result')) return undefined;
+
+  const path = flagText(flags, 'result');
+  const file = path ? statSync(path, { throwIfNoEntry: false }) : undefined;
+  if (!path || !file?.isFile()) throw new Error('В --result укажите путь к существующему JSON-файлу');
+  if (file.size > MAX_STEP_RESULT_FILE_BYTES) throw new Error(`Файл --result превышает ${MAX_STEP_RESULT_FILE_BYTES} байт`);
+
+  const text = readFileSync(path, 'utf8');
+  if (Buffer.byteLength(text) > MAX_STEP_RESULT_FILE_BYTES) throw new Error(`Файл --result превышает ${MAX_STEP_RESULT_FILE_BYTES} байт`);
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, '')) as unknown;
+  } catch {
+    throw new Error('В --result нужен корректный JSON');
+  }
 }
 
 function printContextPath(context: NonNullable<ReturnType<typeof refreshStepContext>>): void {
@@ -606,6 +626,7 @@ function printRun(run: Run): void {
     const note = state.note.length > 0 ? ` — ${state.note}` : '';
 
     console.log(`  ${stepId}: ${state.status}${agent}${note}`);
+    if (state.result) console.log(`    Результат: ${state.result.summary}`);
   }
 }
 

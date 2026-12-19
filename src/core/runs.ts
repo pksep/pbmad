@@ -1,9 +1,10 @@
 import type { StepPatch, StepOptions } from './types.js';
-import { existsSync, readdirSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { asString } from './values.js';
 import { readJson, writeJson } from './files.js';
+import { canSaveStepResult, parseStepResult } from './step-result.js';
 import { isRunControl, isRunFinished, isRunId, isStepStatus, TERMINAL_STATUSES } from '../shared/run-state.js';
 import { isRecord } from '../shared/guards.js';
 import type { Pipeline, Run, RunControl, RunStatus, RunStepState, StepStatus } from '../shared/types.js';
@@ -55,6 +56,7 @@ export function runsDir(dir: string): string {
 }
 
 export function runFile(dir: string, runId: string): string {
+  if (!isRunId(runId)) throw new Error('Некорректный id запуска');
   return join(runsDir(dir), `${runId}.json`);
 }
 
@@ -170,64 +172,74 @@ export function updateRunStep(
   patch: StepPatch,
   options: StepOptions = {},
 ): Run {
-  const run = readRun(runFile(dir, runId));
-
-  if (run === null) {
-    throw new Error(`Запуск "${runId}" не найден`);
+  if (patch.result !== undefined && !canSaveStepResult(patch.status)) {
+    throw new Error('Результат можно сохранить со статусом success или failure');
   }
+  const supplied = patch.result === undefined ? undefined : parseStepResult(patch.result);
 
-  if (options.force !== true) {
-    if (run.control === 'cancelled') {
-      throw new Error(`Запуск "${runId}" отменён`);
+  return mutateRun(dir, runId, (run, now) => {
+    if (options.force !== true) {
+      if (run.control === 'cancelled') throw new Error(`Запуск "${runId}" отменён`);
+      if (run.control === 'paused') throw new Error(`Запуск "${runId}" на паузе. Снимите паузу или используйте --force`);
     }
 
-    if (run.control === 'paused') {
-      throw new Error(`Запуск "${runId}" на паузе. Снимите паузу или используйте --force`);
-    }
-  }
-
-  const previous = run.steps[stepId] ?? emptyStepState();
-  const now = new Date().toISOString();
-
-  run.steps[stepId] = {
-    status: patch.status,
-    agent: patch.agent !== undefined ? patch.agent : previous.agent,
-    note: patch.note !== undefined ? patch.note : previous.note,
-    startedAt: previous.startedAt ?? (patch.status === 'in_progress' || patch.status === 'waiting' ? now : null),
-    finishedAt: TERMINAL_STATUSES.includes(patch.status) ? now : null,
-    matrix: patch.matrix ?? previous.matrix,
-  };
-
-  run.updatedAt = now;
-  run.status = deriveRunStatus(run);
-
-  writeRun(dir, run);
-
-  return run;
+    const previous = Object.hasOwn(run.steps, stepId) ? run.steps[stepId] : undefined;
+    if (supplied && !previous) throw new Error(`Шаг "${stepId}" не найден в запуске`);
+    const state = previous ?? emptyStepState();
+    const agent = patch.agent !== undefined ? patch.agent : state.agent;
+    const result = supplied ?? (patch.status === state.status && agent === state.agent ? state.result : undefined);
+    const step: RunStepState = {
+      status: patch.status,
+      agent,
+      note: patch.note !== undefined ? patch.note : state.note,
+      startedAt: state.startedAt ?? (patch.status === 'in_progress' || patch.status === 'waiting' ? now : null),
+      finishedAt: TERMINAL_STATUSES.includes(patch.status) ? now : null,
+      matrix: patch.matrix ?? state.matrix,
+      ...(result ? { result } : {}),
+    };
+    run.steps = { ...run.steps, [stepId]: step };
+  });
 }
 
 export function setRunControl(dir: string, runId: string, control: RunControl): Run {
-  const run = readRun(runFile(dir, runId));
+  return mutateRun(dir, runId, run => {
+    if (run.control === 'cancelled') throw new Error(`Запуск "${runId}" уже отменён`);
+    if (isRunFinished(run)) throw new Error(`Запуск "${runId}" уже завершён`);
+    run.control = control;
+  });
+}
 
-  if (run === null) {
-    throw new Error(`Запуск "${runId}" не найден`);
+export function runLockFile(dir: string, runId: string): string {
+  return runFile(dir, runId) + '.lock';
+}
+
+function mutateRun(dir: string, runId: string, apply: (run: Run, now: string) => void): Run {
+  const file = runFile(dir, runId);
+  const lockFile = runLockFile(dir, runId);
+  let lock: number;
+  try {
+    lock = openSync(lockFile, 'wx');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') throw new Error(`Запуск "${runId}" не найден`);
+    if (code === 'EEXIST') throw new Error(`Запуск "${runId}" уже обновляется. Повторите команду.`);
+    throw error;
   }
 
-  if (run.control === 'cancelled') {
-    throw new Error(`Запуск "${runId}" уже отменён`);
+  try {
+    const run = readRun(file);
+    if (run === null) throw new Error(`Запуск "${runId}" не найден`);
+
+    const now = new Date().toISOString();
+    apply(run, now);
+    run.updatedAt = now;
+    run.status = deriveRunStatus(run);
+    writeRun(dir, run);
+    return run;
+  } finally {
+    closeSync(lock);
+    unlinkSync(lockFile);
   }
-
-  if (isRunFinished(run)) {
-    throw new Error(`Запуск "${runId}" уже завершён`);
-  }
-
-  run.control = control;
-  run.updatedAt = new Date().toISOString();
-  run.status = deriveRunStatus(run);
-
-  writeRun(dir, run);
-
-  return run;
 }
 
 function parseStepState(value: unknown): RunStepState {
@@ -242,13 +254,23 @@ function parseStepState(value: unknown): RunStepState {
     }
   }
 
+  const status = isStepStatus(record.status) ? record.status : 'queued';
+  let result;
+  if (canSaveStepResult(status) && record.result !== undefined) {
+    try {
+      result = parseStepResult(record.result);
+    } catch {
+      // Keep reading journals that contain an unrecognized result.
+    }
+  }
   return {
-    status: isStepStatus(record.status) ? record.status : 'queued',
+    status,
     agent: asString(record.agent),
     note: asString(record.note) ?? '',
     startedAt: asString(record.startedAt),
     finishedAt: asString(record.finishedAt),
     matrix,
+    ...(result ? { result } : {}),
   };
 }
 

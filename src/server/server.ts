@@ -11,7 +11,7 @@ import { CONFIG_DIR, findProjectDir, loadProject, projectName, toRelativePath } 
 import { readJson, writeJson } from '../core/files.js';
 import { refreshStepContext, startRunWithContext } from '../core/run-context.js';
 import { readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
-import { isStepStatus } from '../shared/run-state.js';
+import { isRunId, isStepStatus } from '../shared/run-state.js';
 import { asString } from '../core/values.js';
 import { isEditableFile, isRecord } from '../shared/guards.js';
 import type { ChangeEvent, FileKind, ProjectInfo, RunControl, StepStatus } from '../shared/types.js';
@@ -584,7 +584,7 @@ async function handleRunStart(request: IncomingMessage, response: ServerResponse
     return;
   }
 
-  const { run } = startRunWithContext(snapshot, pipeline, asString(body.id) ?? undefined);
+  const { run } = startRunWithContext(snapshot, pipeline, asString(body.id) ?? undefined, { handoff: body.handoff !== false });
 
   sendJson(response, 201, run);
 }
@@ -715,7 +715,7 @@ async function handleRunStep(request: IncomingMessage, response: ServerResponse,
     return;
   }
 
-  if (runId === null || stepId === null || !isStepStatus(status)) {
+  if (!isRunId(runId) || stepId === null || !isStepStatus(status)) {
     sendJson(response, 400, { error: 'Ожидаются runId, step и корректный status' });
 
     return;
@@ -739,9 +739,10 @@ async function handleRunStep(request: IncomingMessage, response: ServerResponse,
   try {
     const run = updateRunStep(entry.info.dir, runId, stepId, {
       status,
-      agent: asString(body.agent),
+      agent: body.agent === null ? null : asString(body.agent) ?? undefined,
       note: asString(body.note) ?? undefined,
       matrix: parseMatrix(body.matrix),
+      result: body.result,
     }, { force });
 
     if (status === 'in_progress') refreshStepContext(loadProject(entry.info.dir), run, stepId);
@@ -790,7 +791,7 @@ function watchDirectory(dir: string, onChange: (path: string) => void): () => vo
       const relativePath = String(filename).split(sep).join('/');
 
       const topLevel = relativePath.split('/', 1)[0];
-      if (relativePath.endsWith('.tmp') || topLevel === 'artifacts' || topLevel === 'contexts') {
+      if (relativePath.endsWith('.tmp') || relativePath.endsWith('.json.lock') || topLevel === 'artifacts' || topLevel === 'contexts') {
         return;
       }
 

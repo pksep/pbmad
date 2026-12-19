@@ -18,6 +18,66 @@ test('ограничивает размер UTF-8, пропускает слиш
   assert.equal(compactContext(['Тур'], 6), '');
 });
 
+test('передаёт только результаты непосредственных зависимостей внутри запуска и сохраняет контрольный режим', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pbmad-handoff-'));
+  const dir = join(root, '.pbmad');
+  function write(path: string, value: string): void {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, value);
+  }
+  write(join(dir, 'agents', 'analyst.md'), '---\nid: analyst\n---\nРазбери требования.\n');
+  write(join(dir, 'agents', 'architect.md'), '---\nid: architect\ncontext: { maxTokens: 1400 }\n---\nСоставь план.\n');
+  write(join(dir, 'pipelines', 'demo.md'), [
+    '---', 'steps:', '  - { id: research, agent: analyst }', '  - { id: analyze, agent: analyst, repo: library, needs: [research] }',
+    '  - { id: verify, agent: analyst }', '  - { id: spare, agent: analyst }',
+    '  - { id: plan, agent: architect, needs: [analyze, verify] }', '---',
+    '## research', 'Исследование.', '## analyze', 'Анализ.', '## verify', 'Проверка.', '## spare', 'Побочная работа.', '## plan', 'План.',
+  ].join('\n'));
+  mkdirSync(join(root, 'library'));
+  const snapshot = loadProject(dir);
+  const [pipeline] = snapshot.pipelines;
+  assert.ok(pipeline);
+
+  const result = { summary: 'Маршрут и право проверены.', facts: [{ text: 'Право general.time-tracking:view.',
+    source: { path: 'src\\router\\routes.ts', line: 145 } }], openQuestions: ['Что проверить в браузере?'] };
+  const longResult = { summary: 'Контроль размера.', facts: Array.from({ length: 8 }, (_, index) => ({
+    text: `${index}: ${'А'.repeat(145)}`, source: { path: 'src/routes.ts' },
+  })) };
+  for (const [id, handoff] of [['with', true], ['without', false]] as const) {
+    const { contexts } = startRunWithContext(loadProject(dir), pipeline, id, { handoff });
+    assert.ok(contexts.every(context => !context.text.includes('Маршрут и право')));
+    updateRunStep(dir, id, 'research', { status: 'success', result: { summary: 'Транзитивный факт' } });
+    updateRunStep(dir, id, 'spare', { status: 'success', result: { summary: 'Чужой факт' } });
+    updateRunStep(dir, id, 'analyze', { status: 'success', note: 'Внутренняя заметка', result });
+    const run = updateRunStep(dir, id, 'verify', { status: 'failure', matrix: { router: 'failure' },
+      result: { summary: 'Не прошла проверка.' } });
+    const context = refreshStepContext(loadProject(dir), run, 'plan');
+    assert.ok(context);
+    assert.match(context.text, /verify: failure \(router=failure\)/);
+    assert.doesNotMatch(context.text, /Транзитивный факт|Чужой факт|Внутренняя заметка/);
+    if (handoff) {
+      assert.match(context.text, /src\/router\/routes\.ts:145/);
+      assert.match(context.text, /analyze \(success\).*Маршрут и право/);
+      assert.match(context.text, /репозиторий источников: .*\/library/);
+      assert.match(context.text, /verify \(failure\).*Не прошла проверка/);
+      assert.match(context.text, /Что проверить в браузере\?/);
+    } else {
+      assert.doesNotMatch(context.text, /Результаты зависимых шагов|Маршрут и право|Не прошла проверка/);
+    }
+  }
+
+  const reopened = updateRunStep(dir, 'with', 'analyze', { status: 'in_progress' });
+  assert.equal(reopened.steps.analyze?.result, undefined);
+  assert.doesNotMatch(refreshStepContext(loadProject(dir), reopened, 'plan')?.text ?? '', /Маршрут и право/);
+  const updated = updateRunStep(dir, 'with', 'analyze', { status: 'success', result: longResult });
+  const refreshed = refreshStepContext(loadProject(dir), updated, 'plan');
+  assert.ok(refreshed);
+  assert.ok(refreshed.tokensUpperBound <= refreshed.maxTokens);
+  assert.match(refreshed.text, /Контроль размера/);
+  assert.doesNotMatch(refreshed.text, /Маршрут и право|7: А/);
+  assert.equal(readFileSync(refreshed.path, 'utf8'), refreshed.text);
+});
+
 test('профиль получает факты выбранного пакета и обновляет их без исполнения скриптов', () => {
   const root = mkdtempSync(join(tmpdir(), 'pbmad-project-context-'));
   const dir = join(root, '.pbmad');

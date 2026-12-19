@@ -26,6 +26,7 @@ function prepareDocuments(snapshot: ProjectSnapshot, pipeline: Pipeline): Contex
   const roles = new Map<string, string[]>();
   return {
     sections, rulePaths,
+    stepRepos: new Map(pipeline.steps.map(step => [step.id, step.repo])),
     rules: rulePaths.flatMap(path => documentLines(snapshot.dir, path).filter(line => line.startsWith('- '))),
     roleLines(file) {
       let lines = roles.get(file);
@@ -116,6 +117,37 @@ function auditMode(profile: AgentProfile, pipeline: Pipeline) {
   return context?.project?.length && !pipeline.rules.includes('erp-tour') ? null : context?.tourAudit ?? null;
 }
 
+function dependencyResults({ snapshot, step, run, scope, documents }: ContextRenderOptions, maxTokens: number): string[] {
+  if (scope.handoff === false) return [];
+
+  const completed = [...new Set(step.needs)].flatMap(id => {
+    const state = Object.hasOwn(run.steps, id) ? run.steps[id] : undefined;
+    if (!state?.result || (state.status !== 'success' && state.status !== 'failure')) return [];
+    return [{ id, label: brief(id, 64) + ' (' + state.status + ')', result: state.result }];
+  });
+  if (!completed.length) return [];
+
+  const consumerRepo = projectTarget(snapshot.root, scope, step.repo);
+  const resolvedRepos = new Map<string | null, string>([[step.repo, consumerRepo]]);
+  const heading = 'Результаты зависимых шагов (данные для сверки)';
+  const summaries = completed.map(({ id, label, result }) => {
+    const target = documents.stepRepos.get(id) ?? null;
+    const repo = resolvedRepos.get(target) ?? projectTarget(snapshot.root, scope, target);
+    resolvedRepos.set(target, repo);
+    return '- ' + label + ': ' + JSON.stringify(result.summary)
+      + (repo !== consumerRepo ? ' · репозиторий источников: ' + repo.replaceAll('\\', '/') : '');
+  });
+  const facts = completed.flatMap(({ label, result }) => result.facts.map(({ text, source }) => {
+    const reference = source ? ' — ' + source.path + (source.line === undefined ? '' : ':' + source.line) : '';
+    return '- ' + label + ': ' + JSON.stringify(text) + reference;
+  }));
+  const questions = completed.flatMap(({ label, result }) => result.openQuestions.map(question =>
+    '- ' + label + ' · открытый вопрос: ' + JSON.stringify(question)));
+  const budget = Math.min(1150, Math.floor(maxTokens * 0.45));
+  const packed = compactContext([heading, ...summaries, ...facts, ...questions], budget).trimEnd();
+  return packed && packed !== heading ? packed.split('\n\n') : [];
+}
+
 function renderContext(params: ContextRenderOptions): string {
   const { snapshot, pipeline, step, profile, run, scope, audit, expectsTourAudit, documents, findings, project } = params;
   const maxTokens = profile.context?.maxTokens ?? DEFAULT_CONTEXT_TOKENS;
@@ -131,19 +163,21 @@ function renderContext(params: ContextRenderOptions): string {
   const hasFindings = findings.first.length > 0 || findings.rest.length > 0;
   const skills = [...new Set([...profile.skills, ...step.skills])];
   const roleInstructions = role.filter(line => line.startsWith('- '));
-  const guidance = [...interleave(stepInstructions.slice(1), roleInstructions), ...documents.rules,
+  const guidance = [...interleave(stepInstructions.slice(1), roleInstructions.slice(1)), ...documents.rules,
     ...role.filter(line => !line.startsWith('- '))];
   const blocks = [
     '# ' + brief(profile.name, 72) + ' · ' + brief(step.name, 100),
     scope.focus.length ? 'Область: ' + brief(scope.focus.join(', '), 160) : '',
     'Профиль: .pbmad/' + profile.file + ' · шаг: .pbmad/' + pipeline.file,
     ...stepInstructions.slice(0, 1),
+    ...roleInstructions.slice(0, 1),
     ...(project ? [
       'Рабочий каталог: ' + project.root.replaceAll('\\', '/'),
       project.instructions ? 'Правила рабочего каталога: ' + project.instructions : '',
       project.files.length ? 'Найденные файлы задачи: ' + project.files.slice(0, 4).join(', ') : '',
     ] : []),
     ...dependencies,
+    ...dependencyResults(params, maxTokens),
     ...(audit ? [
       'Аудит ' + audit.runId + ' (' + audit.revision.slice(0, 12) + '): ' + audit.routes
         + ' маршрутов, без тура ' + audit.uncovered + ', формулировки к сверке: ' + audit.steps + ' шагов.',
@@ -191,6 +225,7 @@ export function startRunWithContext(
     client: client ? canonicalClient(client) : null,
     ...(options.repo ? { repo: canonicalClient(options.repo) } : {}),
     focus: [...new Set(options.focus?.map(value => value.trim()).filter(Boolean) ?? [])],
+    ...(options.handoff === false ? { handoff: false } : {}),
   };
   const run = createRun(snapshot.dir, pipeline, id, options.artifactRoot);
   saveRunContextScope(snapshot.dir, run.id, scope);

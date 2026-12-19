@@ -73,6 +73,23 @@ export interface RunStepState {
   startedAt: string | null;
   finishedAt: string | null;
   matrix: Record<string, StepStatus>;
+  result?: StepResult;
+}
+
+export interface StepResult {
+  summary: string;
+  facts: StepResultFact[];
+  openQuestions: string[];
+}
+
+export interface StepResultFact {
+  text: string;
+  source?: StepResultSource;
+}
+
+export interface StepResultSource {
+  path: string;
+  line?: number;
 }
 
 export interface Run {

@@ -7,7 +7,7 @@ import { isRecord } from '../shared/guards.js';
 import type { Run } from '../shared/types.js';
 import { runContextDir, TOUR_PIPELINE, tourEvidenceClient, tourEvidenceFile } from './context-store.js';
 import { readJson } from './files.js';
-import { listRuns, readRun, runFile } from './runs.js';
+import { listRuns, readRun, runFile, runLockFile } from './runs.js';
 
 const FULL_AUDITS = 3;
 const RECENT_RUNS = 30;
@@ -102,7 +102,8 @@ export function cleanLocalRuns(dir: string, dryRun = false, snapshot?: Run[]): C
     if (keepRun && !removeArtifacts && !removeEvidence) continue;
 
     const lockFile = join(folder, 'audit.lock');
-    if (hasArtifacts && existsSync(lockFile)) continue;
+    const journalLockFile = runLockFile(dir, run.id);
+    if ((hasArtifacts && existsSync(lockFile)) || existsSync(journalLockFile)) continue;
 
     let lock: number | undefined;
     if (!dryRun && hasArtifacts && !keepAudit) {
@@ -114,7 +115,16 @@ export function cleanLocalRuns(dir: string, dryRun = false, snapshot?: Run[]): C
       }
     }
 
+    let journalLock: number | undefined;
     try {
+      if (!dryRun) {
+        try {
+          journalLock = openSync(journalLockFile, 'wx');
+        } catch (error) {
+          if (['EEXIST', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
+          throw error;
+        }
+      }
       const current = lstatSync(journal, { throwIfNoEntry: false })?.isFile() ? readRun(journal) : null;
       if (!current || current.id !== run.id || current.updatedAt !== run.updatedAt || !isFinal(current)) continue;
 
@@ -136,6 +146,10 @@ export function cleanLocalRuns(dir: string, dryRun = false, snapshot?: Run[]): C
       }
       if (!keepRun) discard(journal);
     } finally {
+      if (journalLock !== undefined) {
+        closeSync(journalLock);
+        removeFile(journalLockFile);
+      }
       if (lock !== undefined) {
         closeSync(lock);
         removeFile(lockFile);

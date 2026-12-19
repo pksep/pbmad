@@ -5,6 +5,7 @@ export interface RunContextScope {
   client: string | null;
   repo?: string;
   focus: string[];
+  handoff?: boolean;
 }
 
 export interface AuditContextRow {
@@ -42,10 +43,12 @@ export interface ContextOptions {
   focus?: string[];
   artifactRoot?: string;
   revision?: string | null;
+  handoff?: boolean;
 }
 
 export interface ContextDocuments {
   sections: Map<string, string[]>;
+  stepRepos: Map<string, string | null>;
   rules: string[];
   rulePaths: string[];
   roleLines: (file: string) => string[];
@@ -100,6 +103,7 @@ export interface StepPatch {
   agent?: string | null;
   note?: string;
   matrix?: Record<string, StepStatus>;
+  result?: unknown;
 }
 
 export interface StepOptions {

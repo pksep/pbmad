@@ -638,6 +638,14 @@ function renderInspector(): void {
   if (stepState !== undefined && stepState.note.length > 0) {
     rows.append(inspectorRow('Заметка', stepState.note));
   }
+  if (stepState?.result) {
+    rows.append(inspectorRow('Результат', stepState.result.summary));
+    for (const { text, source } of stepState.result.facts) {
+      const location = source ? ` · ${source.path}${source.line === undefined ? '' : ':' + source.line}` : '';
+      rows.append(inspectorRow('Факт', text + location));
+    }
+    for (const question of stepState.result.openQuestions) rows.append(inspectorRow('Вопрос', question));
+  }
 
   container.hidden = false;
   container.replaceChildren(head, rows);
