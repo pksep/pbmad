@@ -1,5 +1,6 @@
 import type { RunStatus } from '../shared/types.js';
-import { statusIcon, uiIcon, type UiIconName } from './icons.js';
+import type { UiIconName } from './types.js';
+import { statusIcon, uiIcon } from './icons.js';
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);

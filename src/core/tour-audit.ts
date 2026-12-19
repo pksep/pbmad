@@ -1,51 +1,20 @@
+import type { TourAuditOptions, MenuReview } from './types.js';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { analyzeInventory, renderReport, verifyAudit } from '../tour/findings.mjs';
 import { collectInventory } from '../tour/inventory.mjs';
-import { canonicalClient, cleanCheckoutRevision, saveTourContextEvidence } from './context-store.js';
+import { canonicalClient, saveTourContextEvidence, TOUR_PIPELINE } from './context-store.js';
+import { readJson, writeAtomic, writeJson } from './files.js';
+import { cleanCheckoutRevision } from './git.mjs';
 import { loadProject } from './project.js';
+import { maintainLocalRuns } from './retention.js';
 import { startRunWithContext } from './run-context.js';
 import { readRun, runFile, updateRunStep } from './runs.js';
+import { isRunId } from '../shared/run-state.js';
 import type { StepStatus } from '../shared/types.js';
-
-export const TOUR_PIPELINE = 'erp-tour-audit';
-
-interface TourAuditOptions {
-  dir: string;
-  client: string;
-  output?: string;
-  id?: string;
-  resume?: string;
-  origin: string;
-}
-
-interface MenuReview {
-  status: StepStatus;
-  note: string;
-  passed: number | null;
-}
-
-function writeArtifact(directory: string, name: string, content: string): void {
-  const file = join(directory, name);
-  const temporary = file + '.tmp';
-  writeFileSync(temporary, content, 'utf8');
-  renameSync(temporary, file);
-}
-
-function writeJson(directory: string, name: string, content: unknown): void {
-  writeArtifact(directory, name, JSON.stringify(content, null, 2) + '\n');
-}
-
-function cachedArtifact<T>(file: string): T | undefined {
-  try {
-    return JSON.parse(readFileSync(file, 'utf8')) as T;
-  } catch {
-    return undefined;
-  }
-}
 
 function reviewMenu(client: string, directory: string): MenuReview {
   const config = 'vitest.menu.config.ts';
@@ -58,7 +27,7 @@ function reviewMenu(client: string, directory: string): MenuReview {
     cwd: client, encoding: 'utf8', windowsHide: true, timeout: 90_000
   });
   const log = (result.stdout ?? '') + (result.stderr ?? '') + (result.error?.message ?? '');
-  writeArtifact(directory, 'menu-test.log', log);
+  writeAtomic(join(directory, 'menu-test.log'), log);
   if (result.status !== 0) {
     return { status: 'failure', note: 'проверка завершилась ошибкой, см. menu-test.log', passed: null };
   }
@@ -82,13 +51,15 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   const pipeline = snapshot.pipelines.find(item => item.id === TOUR_PIPELINE);
   if (!pipeline) throw new Error('Установите профиль командой «pbmad tour init»');
 
-  if ([options.id, options.resume].some(id => id !== undefined && !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(id))) {
+  if ([options.id, options.resume].some(id => id !== undefined && (!isRunId(id) || id.startsWith('.')))) {
     throw new Error('В идентификаторе запуска допустимы только латиница, цифры, дефис, точка и подчёркивание');
   }
   if (options.id && options.resume) throw new Error('Используйте --id для нового запуска или --resume для продолжения');
 
+  const output = resolve(options.output ?? join(options.dir, 'artifacts'));
+  const manifest = { client, revision: cleanCheckoutRevision(client), schemaVersion: 1 };
   const run = options.resume ? readRun(runFile(options.dir, options.resume))
-    : startRunWithContext(snapshot, pipeline, options.id, { client }).run;
+    : startRunWithContext(snapshot, pipeline, options.id, { client, artifactRoot: output, revision: manifest.revision }).run;
   if (!run || run.pipeline !== TOUR_PIPELINE) throw new Error('Запуск аудита туров не найден');
   if (run.control !== 'active' || run.status === 'success') {
     throw new Error('Продолжение доступно для незавершённого активного аудита');
@@ -96,12 +67,11 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   const runId = run.id;
   const initialSteps = run.steps;
 
-  const output = resolve(options.output ?? join(options.dir, 'artifacts'));
   const directory = join(output, runId);
-  const manifest = { client, revision: cleanCheckoutRevision(client), schemaVersion: 1 };
+  let saved: typeof manifest | undefined;
   if (options.resume) {
-    const saved = cachedArtifact<typeof manifest>(join(directory, 'input.json'));
-    if (!saved || !existsSync(saved.client) || canonicalClient(saved.client) !== client) {
+    saved = readJson<typeof manifest>(join(directory, 'input.json'));
+    if (!saved || typeof saved.client !== 'string' || !existsSync(saved.client) || canonicalClient(saved.client) !== client) {
       throw new Error('Укажите тот же --client и --out, что у исходного запуска');
     }
   } else {
@@ -131,20 +101,19 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   function reuse<T>(id: string, name: string, allowed: boolean): T | undefined {
     if (!allowed || initialSteps[id]?.status !== 'success') return undefined;
 
-    const artifact = cachedArtifact<T>(join(directory, name));
+    const artifact = readJson<T>(join(directory, name));
     if (artifact !== undefined) reused.push(id);
     return artifact;
   }
 
   try {
-    const saved = options.resume ? cachedArtifact<typeof manifest>(join(directory, 'input.json')) : undefined;
     const sameInputs = Boolean(saved?.revision && saved.revision === manifest.revision && saved.schemaVersion === manifest.schemaVersion);
-    writeJson(directory, 'input.json', manifest);
+    writeJson(join(directory, 'input.json'), manifest);
     let inventory = reuse<Awaited<ReturnType<typeof collectInventory>>>('inventory', 'inventory.json', sameInputs);
     if (!inventory) {
       begin('inventory');
       inventory = await collectInventory(client);
-      writeJson(directory, 'inventory.json', inventory);
+      writeJson(join(directory, 'inventory.json'), inventory);
       finish('Маршруты, шаблоны и экспорты туров сохранены в inventory.json');
     }
 
@@ -152,7 +121,7 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
     if (!audit) {
       begin('audit');
       audit = analyzeInventory(inventory);
-      writeJson(directory, 'findings.json', { schemaVersion: 1, ...audit });
+      writeJson(join(directory, 'findings.json'), { schemaVersion: 1, ...audit });
       finish('Маршрутов без тура — ' + audit.stats.uncoveredRoutes + '. Находок — ' + audit.stats.findings);
     }
 
@@ -165,12 +134,12 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
       browser: 'skipped'
     } satisfies Record<string, StepStatus>;
     const failed = matrix.router === 'failure' || matrix.menu === 'failure';
-    writeJson(directory, 'review.json', review);
+    writeJson(join(directory, 'review.json'), review);
     finish('Vue Router — ' + audit.stats.routeSamples + '/' + audit.stats.pageRoutes
       + '. Меню — ' + review.menu.note + '. Браузер пропущен.', matrix, failed ? 'failure' : 'success');
 
     begin('report');
-    writeArtifact(directory, 'report.md', renderReport(client, directory, options.origin, audit, review));
+    writeAtomic(join(directory, 'report.md'), renderReport(client, directory, options.origin, audit, review));
     if (!failed && manifest.revision && audit.revision === manifest.revision
       && cleanCheckoutRevision(client) === manifest.revision) {
       saveTourContextEvidence(options.dir, runId, {
@@ -206,7 +175,7 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
       llmCalls: 0,
       ...audit.stats
     };
-    writeJson(directory, 'metrics.json', metrics);
+    writeJson(join(directory, 'metrics.json'), metrics);
     finish('Отчёт и метрики — ' + directory);
     console.log(JSON.stringify({ ...metrics, menu: review.menu, artifacts: directory }));
     return failed ? 1 : 0;
@@ -217,5 +186,6 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   } finally {
     closeSync(lock);
     unlinkSync(lockFile);
+    maintainLocalRuns(options.dir);
   }
 }

@@ -57,3 +57,31 @@ test('считает страницу без собственного тура �
   assert.equal(audit.stats.uncoveredRoutes, 1);
   assert.deepEqual(audit.coverage[0]?.delegation, [modal]);
 });
+
+test('выбирает прямые и родительские маршруты раньше транзитивных, а равные расстояния сохраняет', () => {
+  const component = {
+    registered: false, hook: false, imports: [], tours: [], targets: [], indirectTargets: [],
+    dynamicTargets: [], filterTargets: [], labels: {}, controls: [], modalRoot: true,
+  };
+  const route = (file: string, parent?: string) => ({
+    file, path: '/' + file, pattern: '/' + file, scope: true, verified: true, name: '', title: '',
+    parents: parent ? [{ file: parent, path: '/parent', title: '' }] : [],
+  });
+  const result = analyzeInventory({
+    revision: 'test', tours: {},
+    routes: [route('deep'), route('left', 'parent'), route('alias', 'parent'), route('right'),
+      { ...route('left', 'parent'), path: '/left-alias', pattern: '/left-alias' }],
+    components: {
+      deep: { ...component, imports: ['left'] },
+      left: { ...component, imports: ['nested', 'parent'] },
+      alias: { ...component, imports: ['left'] },
+      right: { ...component, imports: ['nested', 'parent'] },
+      parent: { ...component, imports: ['nested'] },
+      nested: { ...component, imports: ['parent'] },
+    },
+  });
+  const routesByFile = new Map(result.findings.map(issue => [issue.source.file, issue.routes]));
+  assert.deepEqual(routesByFile.get('left'), ['/left', '/left-alias']);
+  assert.deepEqual(routesByFile.get('parent'), ['/left', '/alias', '/left-alias']);
+  assert.deepEqual(routesByFile.get('nested'), ['/left', '/right', '/left-alias']);
+});

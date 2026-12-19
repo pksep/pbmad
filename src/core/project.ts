@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
-import { parseDocument } from './frontmatter.js';
+import { parseDocument, stepSections } from './frontmatter.js';
 import { listRuns } from './runs.js';
 import { asBoolean, asRecordArray, asString, asStringArray } from './values.js';
 import { isRecord } from '../shared/guards.js';
@@ -64,6 +64,10 @@ export function loadProject(dir: string): ProjectSnapshot {
 
 export function toRelativePath(dir: string, file: string): string {
   return relative(dir, file).split(sep).join('/');
+}
+
+export function projectName(dir: string): string {
+  return readProjectFile(dir, []).name;
 }
 
 function readProjectFile(dir: string, problems: Problem[]): { name: string; repos: string[] } {
@@ -269,6 +273,7 @@ function validatePipeline(
   };
 
   const ids = new Set<string>();
+  const sections = stepSections(body);
 
   for (const step of pipeline.steps) {
     if (ids.has(step.id)) {
@@ -297,7 +302,7 @@ function validatePipeline(
       report('warning', `у гейта "${step.id}" указан агент — он не используется`);
     }
 
-    if (!hasSection(body, step.id)) {
+    if (!sections.has(step.id)) {
       report('warning', `у шага "${step.id}" нет секции с инструкциями (## ${step.id})`);
     }
   }
@@ -361,12 +366,6 @@ function findCycle(steps: PipelineStep[]): string[] | null {
   }
 
   return null;
-}
-
-function hasSection(body: string, stepId: string): boolean {
-  const escaped = stepId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-  return new RegExp(`^##\\s+${escaped}\\s*$`, 'm').test(body);
 }
 
 function firstHeading(body: string): string | null {

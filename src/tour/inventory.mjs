@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { checkoutRevision } from '../core/git.mjs';
 
 const PARAMETER = /:([A-Za-z_]\w*)(?:\(((?:\\.|[^\\)])*)\))?([?+*])?/g;
 const WRAPPERS = new Set(['MainLayout.vue', 'MobileAppsLayout.vue', 'SettingsAppsLayout.vue', 'Health.vue', 'NotFound.vue']);
@@ -48,22 +48,30 @@ function packageTools(root) {
 function sourceModules(root, tools) {
   const src = join(root, 'src');
   const cache = new Map();
+  const sources = new Map();
+  const imports = new Map();
   const requireProject = createRequire(join(root, 'package.json'));
 
+  function readSource(file) {
+    if (!sources.has(file)) sources.set(file, readFileSync(file, 'utf8'));
+    return sources.get(file);
+  }
+
   function load(file) {
+    if (cache.has(file)) return cache.get(file).exports;
     const localPath = projectPath(src, file);
     if (localPath.startsWith('../') || !localPath || !existsSync(file)) {
       throw new Error('Исходник вне src или отсутствует: ' + file);
     }
 
     if (file.endsWith('.vue')) return { __esModule: true, default: { file: projectPath(root, file) } };
-    if (file.endsWith('.json')) return JSON.parse(readFileSync(file, 'utf8'));
-    if (cache.has(file)) return cache.get(file).exports;
+    if (file.endsWith('.json')) return JSON.parse(readSource(file));
 
     const module = { exports: {} };
     cache.set(file, module);
     try {
-      const js = tools.ts.transpileModule(readFileSync(file, 'utf8'), {
+      const source = file.endsWith('.tour.ts') ? readSource(file) : readFileSync(file, 'utf8');
+      const js = tools.ts.transpileModule(source, {
         fileName: file,
         compilerOptions: {
           module: tools.ts.ModuleKind.CommonJS,
@@ -80,8 +88,11 @@ function sourceModules(root, tools) {
 
         const base = specifier.startsWith('@/') ? resolve(src, specifier.slice(2))
           : specifier.startsWith('.') ? resolve(dirname(file), specifier) : null;
-        const target = base && [base, base + '.ts', base + '.vue', join(base, 'index.ts')]
-          .find(path => existsSync(path) && statSync(path).isFile());
+        if (base && !imports.has(base)) {
+          imports.set(base, [base, base + '.ts', base + '.vue', join(base, 'index.ts')]
+            .find(path => statSync(path, { throwIfNoEntry: false })?.isFile()));
+        }
+        const target = base && imports.get(base);
         if (!target) throw new Error('Неподдерживаемый импорт ' + specifier + ' в ' + projectPath(root, file));
 
         return load(target);
@@ -95,7 +106,7 @@ function sourceModules(root, tools) {
     }
   }
 
-  return load;
+  return { load, readSource };
 }
 
 function componentInfo(root, file, source, vue) {
@@ -106,7 +117,7 @@ function componentInfo(root, file, source, vue) {
     ? resolve(root, 'src', specifier.slice(2)) : resolve(dirname(file), specifier));
   const imports = [...script.matchAll(/['"]((?:@\/|\.\.?\/)[^'"\r\n]+\.(?:vue|tour(?:\.ts)?))['"]/g)]
     .map(([, specifier]) => resolveImport(specifier));
-  const targets = [...template.matchAll(/(?<![:\w-])data-tour-id\s*=\s*['"]([\w-]+)['"]/g)].map(match => match[1]);
+  const targets = new Set([...template.matchAll(/(?<![:\w-])data-tour-id\s*=\s*['"]([\w-]+)['"]/g)].map(match => match[1]));
   // Some components pass the identifier to a child through a dedicated prop.
   const indirectTargets = [...template.matchAll(/(?:[\w-]+-)?tour-id\s*=\s*['"]([\w-]+)['"]/g)].map(match => match[1]);
   const localLiterals = [...script.matchAll(/['"\x60]([A-Za-z][\w]*-[\w-]+)['"\x60]/g)].map(match => match[1]);
@@ -156,7 +167,7 @@ function componentInfo(root, file, source, vue) {
     tours: [...new Set(imports.filter(specifier => !specifier.endsWith('.vue'))
       .map(specifier => specifier.endsWith('.ts') ? specifier : specifier + '.ts'))],
     targets: [...new Set(targets)],
-    indirectTargets: [...new Set([...indirectTargets, ...localLiterals].filter(id => !targets.includes(id)))],
+    indirectTargets: [...new Set([...indirectTargets, ...localLiterals].filter(id => !targets.has(id)))],
     dynamicTargets: [...template.matchAll(/(?:v-bind:|:)data-tour-id\s*=\s*"([^"]+)"|(?:v-bind:|:)data-tour-id\s*=\s*'([^']+)'/g)]
       .map(match => match[1] ?? match[2]),
     registered,
@@ -202,39 +213,48 @@ function definitions(ts, file, source) {
   return entries;
 }
 
-function findDefinition(entries, step) {
-  const matching = entries.filter(entry => entry.title === step.title && entry.target === step.target);
-  const dynamic = entries.filter(entry => entry.title === step.title && entry.target === null
-    && (entry.description === step.description || entry.description === null));
-  return matching.find(entry => entry.description === step.description)
-    ?? matching.find(entry => entry.description === null)
-    ?? matching[0]
-    ?? (dynamic.length === 1 ? dynamic[0] : undefined);
+function indexDefinitions(entries) {
+  const index = new Map();
+  for (const entry of entries) {
+    const key = JSON.stringify([entry.title, entry.target]);
+    if (!index.has(key)) index.set(key, { first: entry, descriptions: new Map() });
+    const descriptions = index.get(key).descriptions;
+    if (!descriptions.has(entry.description)) descriptions.set(entry.description, { first: entry, count: 0 });
+    descriptions.get(entry.description).count += 1;
+  }
+  return step => {
+    const matching = index.get(JSON.stringify([step.title, step.target]));
+    if (matching) {
+      return matching.descriptions.get(step.description)?.first ?? matching.descriptions.get(null)?.first ?? matching.first;
+    }
+    const dynamic = index.get(JSON.stringify([step.title, null]))?.descriptions;
+    const exact = dynamic?.get(step.description);
+    const fallback = step.description === null ? undefined : dynamic?.get(null);
+    return (exact?.count ?? 0) + (fallback?.count ?? 0) === 1 ? (exact ?? fallback).first : undefined;
+  };
 }
 
 function tourSteps(tours, runtimeSteps) {
   // The same declared step can appear in several exports and in composed tours.
   const declarations = new Map();
   for (const [file, steps] of runtimeSteps) {
+    const findDefinition = indexDefinitions(tours[file].definitions);
     for (const step of steps) {
-      const definition = findDefinition(tours[file].definitions, step);
+      const definition = findDefinition(step);
       if (!definition) continue;
 
       const key = JSON.stringify([step.target, step.title, step.description]);
-      const candidates = declarations.get(key) ?? [];
-      if (!candidates.some(item => item.file === file && item.line === definition.line)) {
-        candidates.push({ file, line: definition.line });
-      }
-      declarations.set(key, candidates);
+      if (!declarations.has(key)) declarations.set(key, new Map());
+      declarations.get(key).set(file, { file, line: definition.line });
     }
   }
 
   for (const [file, steps] of runtimeSteps) {
     tours[file].steps = steps.map((step, index) => {
       const key = JSON.stringify([step.target, step.title, step.description]);
-      const candidates = declarations.get(key) ?? [];
-      const source = candidates.find(item => item.file === file)
-        ?? (candidates.length === 1 ? candidates[0] : { file, line: null });
+      const candidates = declarations.get(key);
+      const source = candidates?.get(file)
+        ?? (candidates?.size === 1 ? candidates.values().next().value : { file, line: null });
       return { id: source.line ? source.file + ':' + source.line : file + '#' + index, ...step, source };
     });
   }
@@ -260,7 +280,7 @@ async function routesFrom(root, tools, load) {
     routesByRecord.set(record, {
       path, pattern: record.path, sample, file, scope,
       verified: scope && matched.at(-1) === record
-        && (path.includes(':') || router.resolve(path).matched.at(-1) === record),
+        && (path === sample || path.includes(':') || router.resolve(path).matched.at(-1) === record),
       name: typeof record.name === 'string' ? record.name : '',
       title: typeof record.meta.title === 'string' ? record.meta.title : '',
       parents: matched.slice(0, -1)
@@ -280,7 +300,7 @@ async function routesFrom(root, tools, load) {
 export async function collectInventory(root) {
   const src = join(root, 'src');
   const tools = packageTools(root);
-  const load = sourceModules(root, tools);
+  const { load, readSource } = sourceModules(root, tools);
   const routes = await routesFrom(root, tools, load);
   const files = readdirSync(src, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && /(?:\.vue|\.tour\.ts)$/.test(entry.name))
@@ -290,13 +310,13 @@ export async function collectInventory(root) {
   const runtimeSteps = new Map();
 
   for (const file of files) {
-    const source = readFileSync(file, 'utf8');
     const local = projectPath(root, file);
     if (file.endsWith('.vue')) {
-      components[local] = componentInfo(root, file, source, tools.vue);
+      components[local] = componentInfo(root, file, readFileSync(file, 'utf8'), tools.vue);
       continue;
     }
 
+    const source = readSource(file);
     const doc = join(root, 'docs/generated', local.slice(4).replace(/\.tour\.ts$/, '.md'));
     const title = source.match(/@title[ \t]+([^\r\n]+)/)?.[1]?.trim() ?? null;
     const type = source.match(/@type[ \t]+([^\r\n]+)/)?.[1]?.trim() ?? null;
@@ -314,12 +334,5 @@ export async function collectInventory(root) {
   }
 
   tourSteps(tours, runtimeSteps);
-  let revision = null;
-  try {
-    revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    // Exported ERP sources can be audited without Git.
-  }
-
-  return { revision, routes, components, tours };
+  return { revision: checkoutRevision(root), routes, components, tours };
 }

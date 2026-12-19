@@ -112,3 +112,40 @@ export interface ChangeEvent {
   path: string;
   origin: string | null;
 }
+
+export interface LayoutInput {
+  id: string;
+  needs: string[];
+  height: number;
+}
+
+export interface LayoutNode {
+  id: string;
+  layer: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  portY: number;
+}
+
+export interface LayoutEdge {
+  from: string;
+  to: string;
+  points: Array<[number, number]>;
+}
+
+export interface GraphLayout {
+  nodes: LayoutNode[];
+  edges: LayoutEdge[];
+  width: number;
+  height: number;
+}
+
+export interface LayoutOptions {
+  nodeWidth: number;
+  gapX: number;
+  gapY: number;
+  padding: number;
+  portOffset: number;
+}

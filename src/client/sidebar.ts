@@ -1,29 +1,10 @@
+import type { SectionId, SidebarCallbacks, SidebarOptions, SidebarSection } from './types.js';
 import type { FileKind, ProjectSnapshot } from '../shared/types.js';
-import { ACTIVITY_KIND_LABELS, type AgentActivity } from './activities.js';
+import { ACTIVITY_KIND_LABELS } from './activities.js';
 import { setAvatar } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
 import { documentIcon, uiIcon } from './icons.js';
-import { latestRun } from './selectors.js';
-
-export type SectionId = 'pipelines' | 'rules' | 'agents';
-
-export interface SidebarCallbacks {
-  onSelectPipeline: (id: string) => void;
-  onSelectFile: (file: string) => void;
-  onCreate: (kind: FileKind) => void;
-  onToggle: (section: SectionId) => void;
-}
-
-export interface SidebarOptions {
-  collapsed: Readonly<Record<string, boolean>>;
-  activities: ReadonlyMap<string, AgentActivity>;
-  projectId: string | null;
-}
-
-interface SidebarSection {
-  root: HTMLElement;
-  list: HTMLElement;
-}
+import { latestRunsByPipeline } from './selectors.js';
 
 export function renderSidebar(
   container: HTMLElement,
@@ -40,9 +21,10 @@ export function renderSidebar(
   }
 
   const pipelines = createSection('pipelines', 'Пайплайны', options, callbacks, () => callbacks.onCreate('pipeline'));
+  const latest = latestRunsByPipeline(snapshot.runs);
 
   for (const pipeline of snapshot.pipelines) {
-    const run = latestRun(snapshot, pipeline.id);
+    const run = latest.get(pipeline.id);
     const button = createButton(pipeline.id === selectedPipelineId);
 
     button.append(icon(run?.status ?? 'queued'), textSpan('sidebar__name', pipeline.name));

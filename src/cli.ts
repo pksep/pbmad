@@ -1,22 +1,24 @@
+import type { ParsedArgs, HubInfo } from './cli-types.js';
 import { spawn } from 'node:child_process';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
+import { cleanLocalRuns } from './core/retention.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
 import {
-  STEP_STATUSES,
-  isStepStatus,
   listRuns,
   readRun,
   runFile,
   setRunControl,
   updateRunStep,
 } from './core/runs.js';
-import { defaultStateFile, startServer, type ServerHandle } from './server/server.js';
+import { defaultStateFile, startServer } from './server/server.js';
+import type { ServerHandle } from './server/types.js';
+import { STEP_STATUSES, isRunId, isStepStatus } from './shared/run-state.js';
 import { runTourAudit } from './core/tour-audit.js';
-import { isRecord } from './shared/guards.js';
+import { isProjectInfo, isRecord } from './shared/guards.js';
 import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, RunControl, StepStatus } from './shared/types.js';
 
 const TEMPLATE_DIR = fileURLToPath(new URL('../templates/starter/', import.meta.url));
@@ -47,6 +49,9 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
 
   pbmad check [--dir <path>]
       Проверить пайплайны, агентов и правила.
+
+  pbmad clean [--dir <path>] [--dry-run]
+      Очистить старые локальные данные. --dry-run показывает кандидатов на удаление.
 
   pbmad tour init [--dir <path>] [--force]
       Установить переносимый профиль туров ERP.
@@ -79,16 +84,6 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad serve [--port <n>] [--dir <path>]
       Запустить сервер в текущем терминале (без открытия браузера).
 `;
-
-interface ParsedArgs {
-  command: string[];
-  flags: Map<string, string | boolean>;
-}
-
-interface HubInfo {
-  pid: number;
-  port: number;
-}
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const command: string[] = [];
@@ -244,16 +239,6 @@ function spawnHub(port: number, root: string): void {
   child.on('error', () => undefined);
   child.unref();
   closeSync(log);
-}
-
-function isProjectInfo(value: unknown): value is ProjectInfo {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.root === 'string' &&
-    typeof value.dir === 'string'
-  );
 }
 
 async function registerRemote(port: number, root: string): Promise<ProjectInfo> {
@@ -574,7 +559,7 @@ function printContextPath(context: NonNullable<ReturnType<typeof refreshStepCont
 }
 
 function runContext(dir: string, runId: string | undefined, stepId: string | undefined): number {
-  if (!runId || !/^[A-Za-z0-9._-]+$/.test(runId) || !stepId) {
+  if (!isRunId(runId) || !stepId) {
     throw new Error('Ожидается: pbmad run context <run> <step>');
   }
 
@@ -717,6 +702,13 @@ async function main(): Promise<number> {
       return commandList(flags);
     case 'check':
       return commandCheck(flags);
+    case 'clean': {
+      const dryRun = flags.get('dry-run') === true;
+      const result = cleanLocalRuns(requireProjectDir(flags), dryRun);
+      if (dryRun) for (const file of result.files) console.log(file);
+      console.log(`${dryRun ? 'К удалению' : 'Удалено'}: ${result.files.length} файлов, ${result.bytes} байт.`);
+      return 0;
+    }
     case 'tour':
       return commandTour(command[1], flags);
     case 'run':

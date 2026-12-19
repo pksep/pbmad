@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { canonicalClient, cleanCheckoutRevision, saveTourContextEvidence } from '../src/core/context-store.js';
+import { canonicalClient, latestTourContextEvidence, saveTourContextEvidence } from '../src/core/context-store.js';
+import { cleanCheckoutRevision } from '../src/core/git.mjs';
 import { loadProject } from '../src/core/project.js';
 import { compactContext, refreshStepContext, startRunWithContext } from '../src/core/run-context.js';
-import { createRun, updateRunStep } from '../src/core/runs.js';
+import { createRun, updateRunStep, writeRun } from '../src/core/runs.js';
 
 test('ограничивает размер UTF-8, пропускает слишком длинные блоки и удаляет повторы', () => {
   const context = compactContext(['Тур', 'Тур', 'длинная строка', '✓'], 12);
@@ -71,6 +72,9 @@ test('собирает контекст из последнего успешно
   updateRunStep(dir, 'zz-failed', 'report', { status: 'failure' });
   saveTourContextEvidence(dir, 'zz-failed', { ...evidence, rows: [] });
 
+  assert.equal(latestTourContextEvidence(dir, loadProject(dir).runs, client, revision)?.runId, stored.id);
+  const storedState = updateRunStep(dir, stored.id, 'report', { status: 'success' });
+  writeRun(dir, { ...storedState, updatedAt: new Date(Date.now() + 1000).toISOString() });
   const { run, contexts } = startRunWithContext(loadProject(dir), update, 'work', { focus: ['Settings.vue'] });
   const [pew, qa] = contexts;
   assert.ok(pew && qa);

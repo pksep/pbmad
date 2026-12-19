@@ -116,35 +116,64 @@ export function wordingRules(step, file, index, type, filterControl = false) {
   return issues;
 }
 
-function reachableFrom(components, file) {
-  const distances = new Map([[file, 0]]);
-  const pending = [file];
-  for (const current of pending) {
-    for (const child of components[current]?.imports ?? []) {
-      if (distances.has(child) || !components[child]) continue;
+function addToIndex(index, key, value) {
+  let values = index.get(key);
+  if (!values) {
+    values = new Set();
+    index.set(key, values);
+  }
+  values.add(value);
+}
 
-      pending.push(child);
-      distances.set(child, distances.get(current) + 1);
+function indexRouteScopes(components, routes) {
+  const direct = new Map();
+  const parents = new Map();
+  const order = new Map();
+  for (const [index, route] of routes.entries()) {
+    order.set(route.pattern, index);
+    addToIndex(direct, route.file, route.pattern);
+    for (const parent of route.parents) addToIndex(parents, parent.file, route.pattern);
+  }
+
+  // Start at all route views so a component is expanded only at its shortest distance.
+  const queue = [...direct.keys()];
+  const distance = new Map(queue.map(file => [file, 0]));
+  const nearest = new Map(direct);
+  for (const file of queue) {
+    const nextDistance = distance.get(file) + 1;
+    for (const child of components[file]?.imports ?? []) {
+      if (!components[child]) continue;
+      if (!distance.has(child)) {
+        distance.set(child, nextDistance);
+        queue.push(child);
+      }
+      if (distance.get(child) !== nextDistance) continue;
+
+      for (const route of nearest.get(file)) addToIndex(nearest, child, route);
     }
   }
-  return distances;
+
+  const scopes = new Map(Object.keys(components).map(file => {
+    const associated = direct.get(file) ?? parents.get(file) ?? nearest.get(file) ?? [];
+    return [file, [...associated].sort((a, b) => order.get(a) - order.get(b))];
+  }));
+  return { scopes, parents };
 }
 
-function associatedRoutes(scoped, reachable, file) {
-  const direct = scoped.filter(route => route.file === file);
-  if (direct.length) return direct;
-
-  const parents = scoped.filter(route => route.parents.some(parent => parent.file === file));
-  if (parents.length) return parents;
-
-  const nested = scoped.filter(route => reachable.get(route.file)?.has(file));
-  const distance = Math.min(...nested.map(route => reachable.get(route.file).get(file)));
-  return nested.filter(route => reachable.get(route.file).get(file) === distance);
-}
-
-function dynamicMatch(expressions, id) {
-  return expressions.some(expression => expression.includes("'" + id + "'") || expression.includes('"' + id + '"')
-    || [...expression.matchAll(/['"\x60]([\w-]+-)(?=\$\{|['"\x60]\s*\+)/g)].some(match => id.startsWith(match[1])));
+function indexDynamicTargets(expressions) {
+  const literals = new Set();
+  const prefixes = new Set();
+  for (const expression of expressions) {
+    for (const match of expression.matchAll(/(?=(['"])([\w-]+)\1)/g)) literals.add(match[2]);
+    for (const match of expression.matchAll(/['"\x60]([\w-]+-)(?=\$\{|['"\x60]\s*\+)/g)) prefixes.add(match[1]);
+  }
+  return id => {
+    if (literals.has(id)) return true;
+    for (let dash = id.indexOf('-'); dash !== -1; dash = id.indexOf('-', dash + 1)) {
+      if (prefixes.has(id.slice(0, dash + 1))) return true;
+    }
+    return false;
+  };
 }
 
 function navigation(route) {
@@ -158,34 +187,25 @@ function navigation(route) {
 export function analyzeInventory(inventory) {
   const { components, routes, tours } = inventory;
   const scoped = routes.filter(route => route.scope);
-  const reachable = new Map(scoped.map(route => [route.file, reachableFrom(components, route.file)]));
+  const { scopes: routeScopes, parents: parentRoutes } = indexRouteScopes(components, scoped);
   const anchors = new Map();
-  const indirect = new Set();
   const filterTargets = new Set();
   const labels = new Map();
   const dynamic = [];
   const useSites = new Map();
   for (const [file, component] of Object.entries(components)) {
-    for (const target of component.targets) anchors.set(target, [...(anchors.get(target) ?? []), file]);
-    for (const target of component.indirectTargets) {
-      indirect.add(target);
-      if (!anchors.has(target)) anchors.set(target, []);
-      if (!anchors.get(target).includes(file)) anchors.get(target).push(file);
-    }
+    for (const target of component.targets) addToIndex(anchors, target, file);
+    for (const target of component.indirectTargets) addToIndex(anchors, target, file);
     for (const target of component.filterTargets) filterTargets.add(target);
     for (const [target, label] of Object.entries(component.labels)) labels.set(target, label);
     dynamic.push(...component.dynamicTargets);
-    for (const tour of component.tours) useSites.set(tour, [...(useSites.get(tour) ?? []), file]);
+    for (const tour of component.tours) addToIndex(useSites, tour, file);
   }
+  const matchesDynamicTarget = indexDynamicTargets(dynamic);
 
   const mappedRoutes = Object.fromEntries(scoped.map(route => [route.pattern, {
     ...route, navigation: navigation(route)
   }]));
-  const routeScopes = new Map();
-  for (const file of Object.keys(components)) {
-    routeScopes.set(file, associatedRoutes(scoped, reachable, file).map(route => route.pattern));
-  }
-
   const coverage = Object.values(mappedRoutes).map(route => {
     const component = components[route.file];
     if (!component) throw new Error('В инвентаризации нет компонента ' + route.file);
@@ -206,32 +226,35 @@ export function analyzeInventory(inventory) {
   function add(finding) {
     const existing = findings.get(finding.id);
     if (!existing) {
-      findings.set(finding.id, finding);
+      findings.set(finding.id, {
+        ...finding, components: new Set(finding.components), routes: new Set(finding.routes),
+        ...(finding.tourFiles ? { tourFiles: new Set(finding.tourFiles) } : {}),
+      });
       return;
     }
-    existing.components = [...new Set([...existing.components, ...finding.components])];
-    existing.routes = [...new Set([...existing.routes, ...finding.routes])];
-    if (finding.tourFiles) existing.tourFiles = [...new Set([...existing.tourFiles, ...finding.tourFiles])];
+    for (const component of finding.components) existing.components.add(component);
+    for (const route of finding.routes) existing.routes.add(route);
+    for (const tour of finding.tourFiles ?? []) (existing.tourFiles ??= new Set()).add(tour);
   }
 
   for (const [file, tour] of Object.entries(tours)) {
-    const users = useSites.get(file) ?? [];
+    const users = [...(useSites.get(file) ?? [])];
     const related = [...new Set(users.flatMap(component => routeScopes.get(component)))];
+    const hasParent = users.some(component => parentRoutes.has(component));
     for (const [index, step] of tour.steps.entries()) {
       const groups = selectorGroups(step.target);
       const targets = groups.map(group => group.at(-1));
-      const matches = [...new Set(targets.flatMap(target => anchors.get(target) ?? []))];
-      const matchedRoutes = [...new Set(matches.flatMap(component => routeScopes.get(component)))];
-      const ownRoutes = related.filter(path => matchedRoutes.includes(path));
-      const parents = users.some(component => scoped.some(route => route.parents.some(parent => parent.file === component)));
-      const stepRoutes = ownRoutes.length ? ownRoutes : parents && matchedRoutes.length ? matchedRoutes : related;
+      const matches = [...new Set(targets.flatMap(target => [...(anchors.get(target) ?? [])]))];
+      const matchedRoutes = new Set(matches.flatMap(component => routeScopes.get(component)));
+      const ownRoutes = related.filter(path => matchedRoutes.has(path));
+      const stepRoutes = ownRoutes.length ? ownRoutes : hasParent && matchedRoutes.size ? [...matchedRoutes] : related;
       const candidates = wordingRules(step, file, index, tour.type, targets.some(target => filterTargets.has(target)));
       const label = targets.map(target => labels.get(target)).find(Boolean);
       if (label && step.title && label !== step.title) {
         candidates.push(['ui-label', 'Сверить заголовок с названием в интерфейсе «' + label + '»', 'candidate']);
       }
       if (!groups.length) candidates.push(['selector-format', 'Проверить селектор data-tour-id', 'static']);
-      else if (!groups.some(group => group.every(target => anchors.has(target) || indirect.has(target) || dynamicMatch(dynamic, target)))) {
+      else if (!groups.some(group => group.every(target => anchors.has(target) || matchesDynamicTarget(target)))) {
         candidates.push(['selector-target', 'Для селектора не найдены все цели в исходниках Vue', 'candidate']);
       }
 
@@ -299,7 +322,10 @@ export function analyzeInventory(inventory) {
     }
   }
 
-  const results = [...findings.values()];
+  const results = [...findings.values()].map(finding => ({
+    ...finding, components: [...finding.components], routes: [...finding.routes],
+    ...(finding.tourFiles ? { tourFiles: [...finding.tourFiles] } : {}),
+  }));
   const wording = results.filter(issue => issue.group === 'wording');
   const scenarios = new Set(coverage.filter(route => route.status === 'missing')
     .map(route => route.path.replace(/^\/settings(?=\/apps)/, '')));
@@ -327,8 +353,8 @@ export function verifyAudit(root, audit) {
     ...audit.coverage.map(route => ({ file: route.file, line: null }))];
 
   for (const { file, line } of references) {
-    if (!files.has(file)) files.set(file, readFileSync(resolve(root, file), 'utf8').split(/\r?\n/));
-    if (line !== null && (line < 1 || line > files.get(file).length)) {
+    if (!files.has(file)) files.set(file, readFileSync(resolve(root, file), 'utf8').split(/\r?\n/).length);
+    if (line !== null && (line < 1 || line > files.get(file))) {
       throw new Error('Некорректная строка источника ' + file + ':' + line);
     }
   }
@@ -410,6 +436,7 @@ export function renderReport(root, directory, origin, audit, review) {
       ...delegated.map(route => '- ' + location(root, directory, { file: route.file, line: null })
         + ' · ' + url(route, origin) + ' · тур зарегистрирован, проверьте запуск'));
   }
+  const empty = new Set(findings.filter(item => item.rule === 'empty-description').map(item => item.stepId));
   for (const [group, heading] of [
     ['coverage', 'Неполное покрытие и запуск тура'],
     ['integrity', 'Пустые описания и их цели подсветки'],
@@ -420,7 +447,6 @@ export function renderReport(root, directory, origin, audit, review) {
       '| Исходник | Шаг или экран | Находка | Как пройти и URL |',
       '| --- | --- | --- | --- |');
 
-    const empty = new Set(findings.filter(item => item.rule === 'empty-description').map(item => item.stepId));
     for (const issue of findings.filter(item => item.group === group && (group !== 'integrity' || empty.has(item.stepId)))) {
       const route = issue.routes.map(path => byPattern.get(path)).filter(Boolean);
       const destinations = [...new Set(route.map(item => url(item, origin)))];

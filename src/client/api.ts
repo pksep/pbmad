@@ -1,24 +1,9 @@
-import { isRecord } from '../shared/guards.js';
+import { isRunControl, isStepStatus } from '../shared/run-state.js';
+import type { FileContent } from './types.js';
+import { isProjectInfo, isRecord } from '../shared/guards.js';
 import type { FileKind, ProjectInfo, ProjectSnapshot, Run, StepStatus } from '../shared/types.js';
 
-export interface FileContent {
-  path: string;
-  text: string;
-}
-
-const STEP_STATUSES: readonly string[] = [
-  'queued',
-  'in_progress',
-  'waiting',
-  'success',
-  'failure',
-  'skipped',
-  'cancelled',
-];
-
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
-
-const RUN_CONTROLS: readonly string[] = ['active', 'paused', 'cancelled'];
 
 async function request(url: string, init?: RequestInit): Promise<unknown> {
   const response = await fetch(url, init);
@@ -168,16 +153,6 @@ function expectRun(data: unknown): Run {
   return data;
 }
 
-function isProjectInfo(value: unknown): value is ProjectInfo {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.root === 'string' &&
-    typeof value.dir === 'string'
-  );
-}
-
 function isSnapshot(data: unknown): data is ProjectSnapshot {
   return (
     isRecord(data) &&
@@ -238,10 +213,8 @@ function isRun(value: unknown): value is Run {
     isRecord(value) &&
     typeof value.id === 'string' &&
     typeof value.pipeline === 'string' &&
-    typeof value.status === 'string' &&
-    (STEP_STATUSES.includes(value.status) || value.status === 'paused') &&
-    typeof value.control === 'string' &&
-    RUN_CONTROLS.includes(value.control) &&
+    (isStepStatus(value.status) || value.status === 'paused') &&
+    isRunControl(value.control) &&
     typeof value.startedAt === 'string' &&
     typeof value.updatedAt === 'string' &&
     isRecord(value.steps)

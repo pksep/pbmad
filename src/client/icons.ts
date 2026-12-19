@@ -1,3 +1,4 @@
+import type { SaveState, UiIconName } from './types.js';
 import type { RunStatus, StepStatus } from '../shared/types.js';
 
 export const STATUS_LABELS: Record<RunStatus, string> = {
@@ -61,9 +62,7 @@ function svg(body: string): string {
   return `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${body}</svg>`;
 }
 
-export type SaveState = 'saved' | 'saving' | 'error' | 'conflict';
-
-const UI_ICON_BODIES = {
+export const UI_ICON_BODIES = {
   panel: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/>',
   play: '<path d="M4.5 3l8 5-8 5z" fill="currentColor"/>',
   split: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M8 2.5v11"/>',
@@ -83,8 +82,6 @@ const UI_ICON_BODIES = {
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor"/>',
   chevron: '<path d="M4.5 6.5L8 10l3.5-3.5"/>',
 } as const;
-
-export type UiIconName = keyof typeof UI_ICON_BODIES;
 
 export function uiIcon(name: UiIconName): string {
   const body = UI_ICON_BODIES[name];

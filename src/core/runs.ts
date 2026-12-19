@@ -1,50 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import type { StepPatch, StepOptions } from './types.js';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { asString } from './values.js';
+import { readJson, writeJson } from './files.js';
+import { isRunControl, isRunFinished, isRunId, isStepStatus, TERMINAL_STATUSES } from '../shared/run-state.js';
 import { isRecord } from '../shared/guards.js';
 import type { Pipeline, Run, RunControl, RunStatus, RunStepState, StepStatus } from '../shared/types.js';
-
-export const STEP_STATUSES: readonly StepStatus[] = [
-  'queued',
-  'in_progress',
-  'waiting',
-  'success',
-  'failure',
-  'skipped',
-  'cancelled',
-];
-
-const TERMINAL_STATUSES: readonly StepStatus[] = ['success', 'failure', 'skipped', 'cancelled'];
-
-const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
-
-const RUN_CONTROLS: readonly RunControl[] = ['active', 'paused', 'cancelled'];
-
-export interface StepPatch {
-  status: StepStatus;
-  agent?: string | null;
-  note?: string;
-  matrix?: Record<string, StepStatus>;
-}
-
-export interface StepOptions {
-  force?: boolean;
-}
-
-export function isStepStatus(value: unknown): value is StepStatus {
-  return typeof value === 'string' && STEP_STATUSES.includes(value as StepStatus);
-}
-
-export function isRunControl(value: unknown): value is RunControl {
-  return typeof value === 'string' && RUN_CONTROLS.includes(value as RunControl);
-}
-
-export function isRunFinished(run: Run): boolean {
-  const statuses = Object.values(run.steps).map((step) => step.status);
-
-  return statuses.length > 0 && statuses.every((status) => TERMINAL_STATUSES.includes(status));
-}
 
 export function emptyStepState(): RunStepState {
   return { status: 'queued', agent: null, note: '', startedAt: null, finishedAt: null, matrix: {} };
@@ -97,13 +59,7 @@ export function runFile(dir: string, runId: string): string {
 }
 
 export function readRun(file: string): Run | null {
-  let parsed: unknown;
-
-  try {
-    parsed = JSON.parse(readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
+  const parsed = readJson(file);
 
   if (!isRecord(parsed)) {
     return null;
@@ -166,21 +122,13 @@ export function listRuns(dir: string): Run[] {
 }
 
 export function writeRun(dir: string, run: Run): void {
-  const folder = runsDir(dir);
-
-  mkdirSync(folder, { recursive: true });
-
-  const file = join(folder, `${run.id}.json`);
-  const temporary = `${file}.tmp`;
-
-  writeFileSync(temporary, `${JSON.stringify(run, null, 2)}\n`, 'utf8');
-  renameSync(temporary, file);
+  writeJson(runFile(dir, run.id), run);
 }
 
-export function createRun(dir: string, pipeline: Pipeline, requestedId?: string): Run {
+export function createRun(dir: string, pipeline: Pipeline, requestedId?: string, artifactRoot?: string): Run {
   const now = new Date();
 
-  if (requestedId !== undefined && !SAFE_ID_PATTERN.test(requestedId)) {
+  if (requestedId !== undefined && !isRunId(requestedId)) {
     throw new Error('Идентификатор запуска может содержать только латиницу, цифры, точку, дефис и подчёркивание');
   }
 
@@ -188,7 +136,8 @@ export function createRun(dir: string, pipeline: Pipeline, requestedId?: string)
   let id = base;
   let counter = 2;
 
-  while (existsSync(runFile(dir, id))) {
+  while (existsSync(runFile(dir, id)) || existsSync(join(dir, 'contexts', 'run-' + id))
+    || (artifactRoot && existsSync(join(artifactRoot, id)))) {
     id = `${base}-${counter}`;
     counter += 1;
   }

@@ -1,16 +1,19 @@
+import type { ServerOptions, ServerHandle, ProjectEntry, Hub } from './types.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CONFIG_DIR, findProjectDir, loadProject, toRelativePath } from '../core/project.js';
+import { CONFIG_DIR, findProjectDir, loadProject, projectName, toRelativePath } from '../core/project.js';
+import { readJson, writeJson } from '../core/files.js';
 import { refreshStepContext, startRunWithContext } from '../core/run-context.js';
-import { isStepStatus, readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
+import { readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
+import { isStepStatus } from '../shared/run-state.js';
 import { asString } from '../core/values.js';
-import { isRecord } from '../shared/guards.js';
+import { isEditableFile, isRecord } from '../shared/guards.js';
 import type { ChangeEvent, FileKind, ProjectInfo, RunControl, StepStatus } from '../shared/types.js';
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -19,8 +22,6 @@ const ORIGIN_MEMORY_MS = 2000;
 const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url));
 
 const FILE_FOLDERS: Record<FileKind, string> = { rule: 'rules', pipeline: 'pipelines' };
-
-const EDITABLE_FILE_PATTERN = /^(rules|pipelines)\/.+\.md$/i;
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -38,37 +39,6 @@ const IMAGE_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
 };
-
-export interface ServerOptions {
-  port: number;
-  host?: string;
-  stateFile?: string | null;
-}
-
-export interface ServerHandle {
-  url: string;
-  port: number;
-  closed: Promise<void>;
-  projects: () => ProjectInfo[];
-  register: (root: string) => ProjectInfo;
-  close: () => Promise<void>;
-}
-
-interface ProjectEntry {
-  info: ProjectInfo;
-  stopWatching: () => void;
-}
-
-interface Hub {
-  projects: Map<string, ProjectEntry>;
-  clients: Set<ServerResponse>;
-  recentOrigins: Map<string, { clientId: string; timer: NodeJS.Timeout }>;
-  port: () => number;
-  register: (root: string) => ProjectInfo;
-  unregister: (id: string) => boolean;
-  persist: (active: boolean) => void;
-  shutdown: () => void;
-}
 
 export function defaultStateFile(): string {
   return join(homedir(), '.pbmad-hub', 'hub.json');
@@ -111,8 +81,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       projects: [...projects.values()].map((entry) => entry.info.root),
     };
 
-    mkdirSync(dirname(stateFile), { recursive: true });
-    writeFileSync(stateFile, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    writeJson(stateFile, data);
   };
 
   const register = (root: string): ProjectInfo => {
@@ -131,9 +100,8 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       return existing.info;
     }
 
-    const snapshot = loadProject(dir);
     const entry: ProjectEntry = {
-      info: { id, name: snapshot.name, root: projectRoot, dir },
+      info: { id, name: projectName(dir), root: projectRoot, dir },
       stopWatching: watchDirectory(dir, (path) => {
         const key = `${id}:${path}`;
         const origin = recentOrigins.get(key)?.clientId ?? null;
@@ -685,7 +653,7 @@ async function handleFileDelete(
   const relativePath = (asString(body.path) ?? '').split('\\').join('/');
   const file = resolveInside(entry.info.dir, relativePath);
 
-  if (file === null || !EDITABLE_FILE_PATTERN.test(relativePath) || !existsSync(file)) {
+  if (file === null || !isEditableFile(relativePath) || !existsSync(file)) {
     sendJson(response, 404, { error: 'Файл не найден' });
 
     return;
@@ -821,7 +789,8 @@ function watchDirectory(dir: string, onChange: (path: string) => void): () => vo
 
       const relativePath = String(filename).split(sep).join('/');
 
-      if (relativePath.endsWith('.tmp')) {
+      const topLevel = relativePath.split('/', 1)[0];
+      if (relativePath.endsWith('.tmp') || topLevel === 'artifacts' || topLevel === 'contexts') {
         return;
       }
 
@@ -916,21 +885,9 @@ function requireProject(hub: Hub, id: string | null): ProjectEntry | null {
 }
 
 function readStateRoots(stateFile: string | null): string[] {
-  if (stateFile === null || !existsSync(stateFile)) {
-    return [];
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(stateFile, 'utf8'));
-
-    if (!isRecord(parsed) || !Array.isArray(parsed.projects)) {
-      return [];
-    }
-
-    return parsed.projects.filter((item): item is string => typeof item === 'string');
-  } catch {
-    return [];
-  }
+  const parsed = stateFile === null ? undefined : readJson(stateFile);
+  return isRecord(parsed) && Array.isArray(parsed.projects)
+    ? parsed.projects.filter((item): item is string => typeof item === 'string') : [];
 }
 
 function resolveInside(dir: string, relativePath: string): string | null {

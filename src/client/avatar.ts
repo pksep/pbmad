@@ -1,3 +1,4 @@
+import type { Palette } from './types.js';
 import type { AgentProfile } from '../shared/types.js';
 import { isImageAvatar } from '../shared/portraits.js';
 import { portrait } from './portraits.js';
@@ -11,14 +12,6 @@ export function hashOf(text: string): number {
   }
 
   return hash >>> 0;
-}
-
-interface Palette {
-  background: string;
-  body: string;
-  accent: string;
-  light: string;
-  dark: string;
 }
 
 function palette(hue: number): Palette {
