@@ -15,10 +15,24 @@ export function checkoutRevision(root) {
 }
 
 export function cleanCheckoutRevision(root) {
+  const state = checkoutState(root);
+  return state && !state.dirty ? state.revision : null;
+}
+
+export function checkoutState(root) {
   const status = git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=normal', '--', '.', ':(exclude,top).pbmad']);
   if (!status) return null;
 
   const lines = status.split(/\r?\n/);
   const revision = lines.find(line => line.startsWith('# branch.oid '))?.slice('# branch.oid '.length);
-  return revision && revision !== '(initial)' && lines.every(line => line.startsWith('# ')) ? revision : null;
+  const branch = lines.find(line => line.startsWith('# branch.head '))?.slice('# branch.head '.length);
+  return { revision: revision && revision !== '(initial)' ? revision : null, branch: branch ?? null,
+    dirty: lines.some(line => !line.startsWith('# ')) };
+}
+
+export function trackedFiles(root, names) {
+  if (!names.length) return [];
+
+  const patterns = names.map(name => ':(glob)**/' + name);
+  return (git(root, ['ls-files', '-z', '--', ...patterns]) ?? '').split('\0').filter(Boolean);
 }

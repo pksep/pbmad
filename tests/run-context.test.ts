@@ -18,6 +18,46 @@ test('ограничивает размер UTF-8, пропускает слиш
   assert.equal(compactContext(['Тур'], 6), '');
 });
 
+test('профиль получает факты выбранного пакета и обновляет их без исполнения скриптов', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pbmad-project-context-'));
+  const dir = join(root, '.pbmad');
+  const repo = join(root, 'widget');
+  function write(path: string, value: string): void {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, value);
+  }
+  write(join(dir, 'agents', 'qa.md'), '---\nid: qa\ncontext: { project: [checks, package] }\n---\nПроверь виджет.\n');
+  write(join(dir, 'pipelines', 'demo.md'), '---\nsteps: [{ id: check, agent: qa }]\n---\n## check\nЗапусти целевые проверки.\n');
+  write(join(repo, 'AGENTS.md'), 'Инструкции пакета');
+  write(join(repo, 'src', 'index.ts'), 'export {};');
+  const pkg = join(repo, 'package.json');
+  write(pkg, JSON.stringify({ name: '@example/widget', packageManager: 'pnpm@10.0.0', private: true,
+    exports: { '.': './dist/index.js', './styles': './dist/style.css' },
+    scripts: { lint: 'should-not-be-copied --fix', 'test:widget': 'should-not-be-copied' } }));
+
+  const snapshot = loadProject(dir);
+  const [pipeline] = snapshot.pipelines;
+  assert.ok(pipeline);
+  assert.deepEqual(snapshot.problems, []);
+  const { run, contexts } = startRunWithContext(snapshot, pipeline, 'demo', { repo, focus: ['src\\index.ts'] });
+  const packet = contexts[0];
+  assert.ok(packet);
+  assert.match(packet.text, /Найденные файлы задачи: src\/index\.ts/);
+  assert.match(packet.text, /Правила рабочего каталога: AGENTS\.md/);
+  assert.match(packet.text, /@example\/widget · pnpm@10\.0\.0 · private/);
+  assert.match(packet.text, /Публичные импорты: \., \.\/styles/);
+  assert.match(packet.text, /Скрипты package\.json \(pnpm@10\.0\.0\): test:widget/);
+  assert.match(packet.text, /Меняют файлы: lint/);
+  assert.doesNotMatch(packet.text, /should-not-be-copied|Исходники:/);
+
+  write(pkg, JSON.stringify({ scripts: { 'test:layout': 'bun test' } }));
+  const updated = refreshStepContext(loadProject(dir), run, 'check');
+  assert.ok(updated);
+  assert.match(updated.text, /test:layout/);
+  assert.doesNotMatch(updated.text, /test:widget/);
+  assert.ok(updated.tokensUpperBound <= updated.maxTokens);
+});
+
 test('собирает контекст из последнего успешного аудита для области и роли шага', () => {
   const root = mkdtempSync(join(tmpdir(), 'pbmad-context-'));
   const client = canonicalClient(root);

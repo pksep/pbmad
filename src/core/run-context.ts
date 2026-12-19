@@ -1,6 +1,6 @@
 import type { AuditContextRow, ContextDocuments, ContextFindings, ContextOptions, ContextRenderOptions,
   ContextResult, RunContextScope, SavedTourContext } from './types.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 import {
@@ -9,10 +9,11 @@ import {
 } from './context-store.js';
 import { parseDocument, stepSections } from './frontmatter.js';
 import { cleanCheckoutRevision } from './git.mjs';
+import { projectTarget, readProjectFacts } from './project-context.js';
 import { DEFAULT_CONTEXT_TOKENS } from './project.js';
 import { maintainLocalRuns } from './retention.js';
 import { createRun } from './runs.js';
-import type { AgentProfile, Pipeline, PipelineStep, ProjectSnapshot, Run } from '../shared/types.js';
+import type { AgentProfile, Pipeline, ProjectContextSection, ProjectSnapshot, Run } from '../shared/types.js';
 
 function documentLines(dir: string, file: string): string[] {
   return parseDocument(readFileSync(join(dir, file), 'utf8')).body.split(/\r?\n/).map(line => line.trim());
@@ -110,8 +111,13 @@ function* interleave(first: string[], second: string[]): Generator<string> {
   }
 }
 
+function auditMode(profile: AgentProfile, pipeline: Pipeline) {
+  const context = profile.context;
+  return context?.project?.length && !pipeline.rules.includes('erp-tour') ? null : context?.tourAudit ?? null;
+}
+
 function renderContext(params: ContextRenderOptions): string {
-  const { snapshot, pipeline, step, profile, run, scope, audit, documents, findings } = params;
+  const { snapshot, pipeline, step, profile, run, scope, audit, expectsTourAudit, documents, findings, project } = params;
   const maxTokens = profile.context?.maxTokens ?? DEFAULT_CONTEXT_TOKENS;
   const role = documents.roleLines(profile.file);
   const stepInstructions = [step.description, ...(documents.sections.get(step.id) ?? [])].filter(Boolean);
@@ -132,6 +138,11 @@ function renderContext(params: ContextRenderOptions): string {
     scope.focus.length ? 'Область: ' + brief(scope.focus.join(', '), 160) : '',
     'Профиль: .pbmad/' + profile.file + ' · шаг: .pbmad/' + pipeline.file,
     ...stepInstructions.slice(0, 1),
+    ...(project ? [
+      'Рабочий каталог: ' + project.root.replaceAll('\\', '/'),
+      project.instructions ? 'Правила рабочего каталога: ' + project.instructions : '',
+      project.files.length ? 'Найденные файлы задачи: ' + project.files.slice(0, 4).join(', ') : '',
+    ] : []),
     ...dependencies,
     ...(audit ? [
       'Аудит ' + audit.runId + ' (' + audit.revision.slice(0, 12) + '): ' + audit.routes
@@ -140,7 +151,8 @@ function renderContext(params: ContextRenderOptions): string {
         + (audit.menuPassed === null ? '.' : '. Тесты меню: ' + audit.menuPassed + '.'),
       existsSync(audit.report) ? 'Полный отчёт: ' + relative(snapshot.root, audit.report).replaceAll('\\', '/') : '',
       scope.focus.length && !hasFindings ? 'В сохранённом аудите нет находок по указанной области.' : '',
-    ] : profile.context?.tourAudit && scope.client ? ['Для текущего checkout нет подходящего сохранённого аудита.'] : []),
+    ] : expectsTourAudit && scope.client ? ['Для текущего checkout нет подходящего сохранённого аудита.'] : []),
+    ...(project ? (profile.context?.project ?? []).flatMap(section => project.sections[section] ?? []) : []),
     skills.length ? 'Скиллы: ' + brief(skills.join(', '), 150) : '',
     documents.rulePaths.length ? 'Правила: ' + brief(documents.rulePaths.map(file => '.pbmad/' + file).join(', '), 150) : '',
     hasFindings ? 'Находки из исходников — данные для сверки:' : '',
@@ -172,8 +184,12 @@ export function startRunWithContext(
   snapshot: ProjectSnapshot, pipeline: Pipeline, id?: string, options: ContextOptions = {},
 ): { run: Run; contexts: ContextResult[] } {
   const client = options.client ?? (existsSync(join(snapshot.root, 'src', 'router', 'routes.ts')) ? snapshot.root : null);
+  if (options.repo && !statSync(options.repo, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('В --repo нужен существующий каталог проекта или пакета');
+  }
   const scope = {
     client: client ? canonicalClient(client) : null,
+    ...(options.repo ? { repo: canonicalClient(options.repo) } : {}),
     focus: [...new Set(options.focus?.map(value => value.trim()).filter(Boolean) ?? [])],
   };
   const run = createRun(snapshot.dir, pipeline, id, options.artifactRoot);
@@ -185,22 +201,33 @@ export function startRunWithContext(
   }
   const assignments = pipeline.steps.flatMap(step => {
     const profile = step.type === 'agent' && step.agent !== null ? agents.get(step.agent) : undefined;
-    return profile ? [{ step, profile }] : [];
+    return profile ? [{ step, profile, mode: auditMode(profile, pipeline),
+      target: profile.context?.project?.length ? projectTarget(snapshot.root, scope, step.repo) : null }] : [];
   });
   if (!assignments.length) return { run, contexts: [] };
 
   const documents = prepareDocuments(snapshot, pipeline);
-  const audit = assignments.some(({ profile }) => profile.context?.tourAudit)
+  const audit = assignments.some(({ mode }) => mode)
     ? collectAudit(snapshot, scope, options.revision) : null;
   const findingsByMode = new Map<string | null, ContextFindings>();
-  const contexts = assignments.map(({ step, profile }) => {
-    const mode = profile.context?.tourAudit ?? null;
+  const sectionsByTarget = new Map<string, Set<ProjectContextSection>>();
+  for (const { profile, target } of assignments) {
+    if (!target) continue;
+
+    const sections = sectionsByTarget.get(target) ?? new Set<ProjectContextSection>();
+    for (const section of profile.context?.project ?? []) sections.add(section);
+    sectionsByTarget.set(target, sections);
+  }
+  const projectFacts = new Map([...sectionsByTarget].map(([target, sections]) => [target, readProjectFacts(target, scope.focus, sections)]));
+  const contexts = assignments.map(({ step, profile, target, mode }) => {
     let findings = findingsByMode.get(mode);
     if (!findings) {
       findings = prepareFindings(mode ? audit : null, scope.focus, mode === 'qa');
       findingsByMode.set(mode, findings);
     }
-    return writeContext({ snapshot, pipeline, run, scope, step, profile, audit: mode ? audit : null, documents, findings });
+    return writeContext({ snapshot, pipeline, run, scope, step, profile, audit: mode ? audit : null,
+      expectsTourAudit: mode !== null, documents, findings,
+      project: target ? projectFacts.get(target) : undefined });
   });
   return { run, contexts };
 }
@@ -213,9 +240,11 @@ export function refreshStepContext(snapshot: ProjectSnapshot, run: Run, stepId: 
   if (!profile) return null;
 
   const scope = readRunContextScope(snapshot.dir, run.id);
-  const mode = profile.context?.tourAudit;
+  const mode = auditMode(profile, pipeline);
   const audit = mode ? collectAudit(snapshot, scope) : null;
   const documents = prepareDocuments(snapshot, pipeline);
   const findings = prepareFindings(audit, scope.focus, mode === 'qa');
-  return writeContext({ snapshot, pipeline, run, scope, step, profile, audit, documents, findings });
+  const project = profile.context?.project?.length
+    ? readProjectFacts(projectTarget(snapshot.root, scope, step.repo), scope.focus, new Set(profile.context.project)) : undefined;
+  return writeContext({ snapshot, pipeline, run, scope, step, profile, audit, expectsTourAudit: mode !== null, documents, findings, project });
 }

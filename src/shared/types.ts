@@ -54,7 +54,10 @@ export interface AgentProfile {
 export interface AgentContextSettings {
   maxTokens: number;
   tourAudit: 'findings' | 'qa' | null;
+  project?: ProjectContextSection[];
 }
+
+export type ProjectContextSection = 'sources' | 'package' | 'checks' | 'docs' | 'git';
 
 export interface RuleDoc {
   id: string;

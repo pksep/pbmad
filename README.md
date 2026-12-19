@@ -64,6 +64,21 @@ PBMAD очищает локальные данные при начале зап�
 
 `pbmad clean --dry-run` показывает файлы, которые будут удалены, и их суммарный размер. `pbmad clean` запускает ту же очистку вручную.
 
+### Контекст проекта для агентов
+
+Стартовые профили собирают разные сведения о рабочем каталоге. Укажите `--repo` для репозитория или пакета внутри workspace и `--focus` для имён файлов задачи.
+
+~~~powershell
+pbmad run start new-page --dir ./pbmad-project --repo ./sep_erp_client --focus TimeTrackingPage.vue
+pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client/packages/erp-widgets --client ./sep_erp_client
+~~~
+
+Если у шага есть `repo`, PBMAD сначала ищет этот каталог относительно корня проекта PBMAD. Шаги, указывающие на клиент ERP, могут использовать путь из `--client`. Затем выбирается `--repo`, `--client` или корень проекта PBMAD. При обновлении пакета PBMAD снова читает сведения из выбранного каталога.
+
+Поле `context.project` выбирает разделы `sources`, `package`, `checks`, `docs` и `git`. В пакет попадают существующие пути и имена скриптов, объявленный менеджер пакетов, публичные импорты, признаки изменяющих файлы команд и состояние Git. Задачи выполняет агент. PBMAD собирает сведения без запуска скриптов и без копирования их тел в пакет.
+
+Профили с `context.project` и `context.tourAudit` добавляют находки аудита туров на шагах пайплайна с правилом `erp-tour`.
+
 ## Интерфейс
 
 ![Весь граф целиком](docs/screenshot-graph.png)
@@ -201,7 +216,7 @@ context:
 | `pbmad list` | Показывает пайплайны и их шаги |
 | `pbmad check` | Проверяет ссылки на агентов, зависимости, циклы, файлы портретов |
 | `pbmad clean [--dry-run]` | Очищает устаревшие локальные данные или показывает кандидатов на удаление |
-| `pbmad run start <pipeline> [--id <id>] [--client <path>] [--focus <components,...>]` | Создаёт запуск и пакеты контекста |
+| `pbmad run start <pipeline> [--id <id>] [--repo <path>] [--client <path>] [--focus <components,...>]` | Создаёт запуск и пакеты контекста |
 | `pbmad run context <run> <step>` | Обновляет и выводит пакет контекста для агента |
 | `pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--force]` | Обновляет шаг; на паузе и после отмены нужен `--force` |
 | `pbmad run pause <run>` | Ставит запуск на паузу |

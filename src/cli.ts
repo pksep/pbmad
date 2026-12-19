@@ -59,7 +59,7 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad tour audit --client <path> [--dir <path>] [--id <id> | --resume <id>] [--out <path>] [--url <origin>]
       Запустить аудит туров клиента SEP ERP и сохранить Markdown, JSON и метрики.
 
-  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--client <path>] [--focus <components,...>]
+  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--repo <path>] [--client <path>] [--focus <components,...>]
       Начать запуск пайплайна и собрать контекст для его шагов.
 
   pbmad run context <run> <step> [--dir <path>]
@@ -519,6 +519,7 @@ function runStart(dir: string, pipelineId: string | undefined, flags: Map<string
   }
 
   const { run, contexts } = startRunWithContext(snapshot, pipeline, flagText(flags, 'id') ?? undefined, {
+    repo: flagText(flags, 'repo') ?? undefined,
     client: flagText(flags, 'client') ?? undefined,
     focus: flagText(flags, 'focus')?.split(','),
   });

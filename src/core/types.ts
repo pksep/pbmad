@@ -1,7 +1,9 @@
 import type { AgentProfile, Pipeline, PipelineStep, ProjectSnapshot, Run, StepStatus } from '../shared/types.js';
+import type { ProjectContextSection } from '../shared/types.js';
 
 export interface RunContextScope {
   client: string | null;
+  repo?: string;
   focus: string[];
 }
 
@@ -36,6 +38,7 @@ export type StoredTourEvidence = Omit<TourContextEvidence, 'rows' | 'checks'> & 
 
 export interface ContextOptions {
   client?: string;
+  repo?: string;
   focus?: string[];
   artifactRoot?: string;
   revision?: string | null;
@@ -61,8 +64,17 @@ export interface ContextRenderOptions {
   run: Run;
   scope: RunContextScope;
   audit: SavedTourContext | null;
+  expectsTourAudit: boolean;
   documents: ContextDocuments;
   findings: ContextFindings;
+  project?: ProjectFacts;
+}
+
+export interface ProjectFacts {
+  root: string;
+  instructions: string | null;
+  files: string[];
+  sections: Partial<Record<ProjectContextSection, string[]>>;
 }
 
 export interface ContextResult {

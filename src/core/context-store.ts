@@ -29,7 +29,7 @@ export function readRunContextScope(dir: string, runId: string): RunContextScope
   if (!isRecord(raw) || (raw.client !== null && typeof raw.client !== 'string')) return DEFAULT_SCOPE;
 
   const focus = Array.isArray(raw.focus) ? raw.focus.filter((entry): entry is string => typeof entry === 'string') : [];
-  return { client: raw.client, focus };
+  return { client: raw.client, focus, ...(typeof raw.repo === 'string' ? { repo: raw.repo } : {}) };
 }
 
 export function writeStepContext(dir: string, runId: string, stepId: string, text: string): string {

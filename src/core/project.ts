@@ -13,6 +13,7 @@ import type {
   Pipeline,
   PipelineStep,
   Problem,
+  ProjectContextSection,
   ProjectSnapshot,
   RuleDoc,
 } from '../shared/types.js';
@@ -21,6 +22,7 @@ export const CONFIG_DIR = '.pbmad';
 export const DEFAULT_CONTEXT_TOKENS = 2000;
 
 const MODEL_TIERS: readonly ModelTier[] = ['strong', 'balanced', 'cheap'];
+const PROJECT_CONTEXT_SECTIONS = new Set<ProjectContextSection>(['sources', 'package', 'checks', 'docs', 'git']);
 
 export function findProjectDir(startDir: string): string | null {
   let current = resolve(startDir);
@@ -163,16 +165,18 @@ function parseAgentContext(value: unknown, file: string, problems: Problem[]): A
 
   const maxTokens = isRecord(value) ? value.maxTokens ?? DEFAULT_CONTEXT_TOKENS : null;
   const tourAudit = isRecord(value) ? value.tourAudit ?? null : null;
+  const project = isRecord(value) ? value.project : undefined;
   if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1
-    || (tourAudit !== null && tourAudit !== 'findings' && tourAudit !== 'qa')) {
+    || (tourAudit !== null && tourAudit !== 'findings' && tourAudit !== 'qa')
+    || (project !== undefined && (!Array.isArray(project) || !project.every(section => PROJECT_CONTEXT_SECTIONS.has(section))))) {
     problems.push({
       level: 'error', file,
-      message: 'context ожидает положительное целое maxTokens и необязательное tourAudit: findings или qa',
+      message: 'context ожидает положительное целое maxTokens, tourAudit: findings или qa и project: [sources, package, checks, docs, git]',
     });
     return undefined;
   }
 
-  return { maxTokens, tourAudit };
+  return { maxTokens, tourAudit, ...(project ? { project: [...new Set(project as ProjectContextSection[])] } : {}) };
 }
 
 function loadPipelines(
