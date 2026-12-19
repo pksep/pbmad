@@ -7,7 +7,8 @@ import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject, toRelativePath } from '../core/project.js';
-import { createRun, isStepStatus, readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
+import { refreshStepContext, startRunWithContext } from '../core/run-context.js';
+import { isStepStatus, readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
 import { asString } from '../core/values.js';
 import { isRecord } from '../shared/guards.js';
 import type { ChangeEvent, FileKind, ProjectInfo, RunControl, StepStatus } from '../shared/types.js';
@@ -615,7 +616,7 @@ async function handleRunStart(request: IncomingMessage, response: ServerResponse
     return;
   }
 
-  const run = createRun(entry.info.dir, pipeline, asString(body.id) ?? undefined);
+  const { run } = startRunWithContext(snapshot, pipeline, asString(body.id) ?? undefined);
 
   sendJson(response, 201, run);
 }
@@ -775,6 +776,7 @@ async function handleRunStep(request: IncomingMessage, response: ServerResponse,
       matrix: parseMatrix(body.matrix),
     }, { force });
 
+    if (status === 'in_progress') refreshStepContext(loadProject(entry.info.dir), run, stepId);
     sendJson(response, 200, run);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

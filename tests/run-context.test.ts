@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+
+import { canonicalClient, cleanCheckoutRevision, saveTourContextEvidence } from '../src/core/context-store.js';
+import { loadProject } from '../src/core/project.js';
+import { compactContext, refreshStepContext, startRunWithContext } from '../src/core/run-context.js';
+import { createRun, updateRunStep } from '../src/core/runs.js';
+
+test('ограничивает размер UTF-8, пропускает слишком длинные блоки и удаляет повторы', () => {
+  const context = compactContext(['Тур', 'Тур', 'длинная строка', '✓'], 12);
+  assert.equal(context, 'Тур\n\n✓\n');
+  assert.equal(Buffer.byteLength(context), 12);
+  assert.equal(compactContext(['Тур'], 6), '');
+});
+
+test('собирает контекст из последнего успешного аудита для области и роли шага', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pbmad-context-'));
+  const client = canonicalClient(root);
+  const dir = join(client, '.pbmad');
+  function write(file: string, value: string): void {
+    const path = join(client, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, value);
+  }
+  function git(...args: string[]): void {
+    execFileSync('git', args, { cwd: client, stdio: 'ignore' });
+  }
+
+  write('src/router/routes.ts', 'export const routes = [];');
+  git('init');
+  git('add', 'src');
+  git('-c', 'user.name=PBMAD', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture');
+  const revision = cleanCheckoutRevision(client);
+  assert.ok(revision);
+
+  write('.pbmad/agents/pew.md', '---\nid: pew\ncontext: { maxTokens: 1400, tourAudit: findings }\n---\nСверь интерфейс.\n');
+  write('.pbmad/agents/qa.md', '---\nid: qa\ncontext: { maxTokens: 1200, tourAudit: qa }\n---\nПроверь запуск.\n');
+  write('.pbmad/pipelines/erp-tour-audit.md', '---\nsteps: [{ id: report, agent: pew }]\n---\n## report\nОтчёт\n');
+  write('.pbmad/pipelines/update.md', ['---', 'steps:', '  - { id: edit, agent: pew }',
+    '  - { id: verify, agent: qa, needs: [edit] }', '---', '## edit', 'Исправь тур.',
+    '## verify', 'Сверь результат.'].join('\n'));
+  write('.pbmad/report.md', 'Полный отчёт');
+  const snapshot = loadProject(dir);
+  const audit = snapshot.pipelines.find(pipeline => pipeline.id === 'erp-tour-audit');
+  const update = snapshot.pipelines.find(pipeline => pipeline.id === 'update');
+  assert.ok(audit && update);
+
+  const report = join(dir, 'report.md');
+  const evidence = { client, revision, report, routes: 4, uncovered: 1, steps: 2, menuPassed: 6,
+    checks: { menu: 'success', browser: 'skipped' } as const, rows: [
+      { group: 'wording', rule: 'filter', file: 'Settings.tour.ts', line: 12, title: '', message: 'Уточнить фильтр', references: ['src/Settings.vue'] },
+      { group: 'coverage', rule: 'control', file: 'src/Settings.vue', line: 21, title: '', message: 'Дополнить тур', references: ['/settings'] },
+      { group: 'coverage', rule: 'control', file: 'src/OtherSettings.vue', line: 4, title: '', message: 'Чужой экран', references: [] },
+    ] };
+  const stored = createRun(dir, audit, 'stored');
+  updateRunStep(dir, stored.id, 'report', { status: 'success' });
+  saveTourContextEvidence(dir, stored.id, evidence);
+
+  for (const [id, mismatch] of [
+    ['zz-newer-commit', { revision: 'different' }], ['zz-newer-checkout', { client: join(client, 'different') }],
+  ] as const) {
+    createRun(dir, audit, id);
+    updateRunStep(dir, id, 'report', { status: 'success' });
+    saveTourContextEvidence(dir, id, { ...evidence, ...mismatch, rows: [] });
+  }
+  createRun(dir, audit, 'zz-failed');
+  updateRunStep(dir, 'zz-failed', 'report', { status: 'failure' });
+  saveTourContextEvidence(dir, 'zz-failed', { ...evidence, rows: [] });
+
+  const { run, contexts } = startRunWithContext(loadProject(dir), update, 'work', { focus: ['Settings.vue'] });
+  const [pew, qa] = contexts;
+  assert.ok(pew && qa);
+  assert.ok(pew.tokensUpperBound <= pew.maxTokens && qa.tokensUpperBound <= qa.maxTokens);
+  assert.match(pew.text, /Аудит stored/);
+  assert.match(pew.text, /Settings\.tour\.ts:12/);
+  assert.match(qa.text, /menu=success, browser=skipped/);
+  assert.doesNotMatch(pew.text + qa.text, /Чужой экран/);
+  assert.ok(pew.text.indexOf('filter') < pew.text.indexOf('control'));
+  assert.ok(qa.text.indexOf('control') < qa.text.indexOf('filter'));
+
+  write('src/router/routes.ts', 'export const routes = [1];');
+  const updated = updateRunStep(dir, run.id, 'edit', { status: 'success', matrix: { docs: 'success' } });
+  const refreshed = refreshStepContext(loadProject(dir), updated, 'verify');
+  assert.ok(refreshed);
+  assert.equal(refreshed.path, qa.path);
+  assert.equal(readFileSync(qa.path, 'utf8'), refreshed.text);
+  assert.match(refreshed.text, /edit: success \(docs=success\)/);
+  assert.match(refreshed.text, /Сверь результат/);
+  assert.doesNotMatch(refreshed.text, /Аудит stored|Settings\.tour\.ts:12/);
+});

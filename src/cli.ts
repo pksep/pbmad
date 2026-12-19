@@ -4,9 +4,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
+import { refreshStepContext, startRunWithContext } from './core/run-context.js';
 import {
   STEP_STATUSES,
-  createRun,
   isStepStatus,
   listRuns,
   readRun,
@@ -54,8 +54,11 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad tour audit --client <path> [--dir <path>] [--id <id> | --resume <id>] [--out <path>] [--url <origin>]
       Запустить аудит туров клиента SEP ERP и сохранить Markdown, JSON и метрики.
 
-  pbmad run start <pipeline> [--id <id>] [--dir <path>]
-      Начать запуск пайплайна.
+  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--client <path>] [--focus <components,...>]
+      Начать запуск пайплайна и собрать контекст для его шагов.
+
+  pbmad run context <run> <step> [--dir <path>]
+      Обновить и вывести контекст шага.
 
   pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--force]
       Обновить состояние шага. Статусы: ${STEP_STATUSES.join(', ')}.
@@ -414,6 +417,9 @@ async function commandTour(command: string | undefined, flags: Map<string, strin
     const target = join(startDirectory(flags), CONFIG_DIR);
     const result = { created: 0, skipped: 0 };
     copyTree(TOUR_TEMPLATE_DIR, target, flags.get('force') === true, result);
+    for (const file of ['qa.md', 'flint.jpg']) {
+      copyTemplateFile(join(TEMPLATE_DIR, 'agents', file), join(target, 'agents', file), false, result);
+    }
     console.log('Профиль туров ERP установлен в ' + target + '. Файлов: ' + result.created
       + ', пропущено: ' + result.skipped + '.');
     return 0;
@@ -500,6 +506,10 @@ function commandRun(command: string[], flags: Map<string, string | boolean>): nu
     return runStep(dir, command.slice(1), flags);
   }
 
+  if (action === 'context') {
+    return runContext(dir, command[1], command[2]);
+  }
+
   if (action === 'show') {
     return runShow(dir, command[1]);
   }
@@ -523,11 +533,15 @@ function runStart(dir: string, pipelineId: string | undefined, flags: Map<string
     throw new Error(`Пайплайн "${pipelineId ?? ''}" не найден. Доступные: ${snapshot.pipelines.map((item) => item.id).join(', ')}`);
   }
 
-  const run = createRun(dir, pipeline, flagText(flags, 'id') ?? undefined);
+  const { run, contexts } = startRunWithContext(snapshot, pipeline, flagText(flags, 'id') ?? undefined, {
+    client: flagText(flags, 'client') ?? undefined,
+    focus: flagText(flags, 'focus')?.split(','),
+  });
 
   console.log(`Запуск создан: ${run.id}`);
   console.log(`Пайплайн: ${pipeline.name}`);
   console.log(`Шаги: ${pipeline.steps.map((step) => step.id).join(', ')}`);
+  for (const context of contexts) printContextPath(context);
 
   return 0;
 }
@@ -547,7 +561,30 @@ function runStep(dir: string, args: string[], flags: Map<string, string | boolea
   }, { force: flags.get('force') === true });
 
   console.log(`${run.id} / ${stepId}: ${status}. Запуск: ${run.status}.`);
+  if (status === 'in_progress') {
+    const context = refreshStepContext(loadProject(dir), run, stepId);
+    if (context) printContextPath(context);
+  }
 
+  return 0;
+}
+
+function printContextPath(context: NonNullable<ReturnType<typeof refreshStepContext>>): void {
+  console.log(`Контекст (верхняя оценка ${context.tokensUpperBound}/${context.maxTokens} токенов): ${context.path}`);
+}
+
+function runContext(dir: string, runId: string | undefined, stepId: string | undefined): number {
+  if (!runId || !/^[A-Za-z0-9._-]+$/.test(runId) || !stepId) {
+    throw new Error('Ожидается: pbmad run context <run> <step>');
+  }
+
+  const run = readRun(runFile(dir, runId));
+  if (!run) throw new Error(`Запуск "${runId}" не найден`);
+
+  const context = refreshStepContext(loadProject(dir), run, stepId);
+  if (!context) throw new Error(`У шага "${stepId}" нет профиля агента`);
+
+  process.stdout.write(context.text);
   return 0;
 }
 
@@ -636,15 +673,18 @@ function copyTree(
       continue;
     }
 
-    if (existsSync(to) && !force) {
-      result.skipped += 1;
-
-      continue;
-    }
-
-    cpSync(from, to);
-    result.created += 1;
+    copyTemplateFile(from, to, force, result);
   }
+}
+
+function copyTemplateFile(from: string, to: string, force: boolean, result: { created: number; skipped: number }): void {
+  if (existsSync(to) && !force) {
+    result.skipped += 1;
+    return;
+  }
+
+  cpSync(from, to);
+  result.created += 1;
 }
 
 function openBrowser(url: string): void {

@@ -48,6 +48,12 @@ export interface AgentProfile {
   avatar: string | null;
   skills: string[];
   file: string;
+  context?: AgentContextSettings;
+}
+
+export interface AgentContextSettings {
+  maxTokens: number;
+  tourAudit: 'findings' | 'qa' | null;
 }
 
 export interface RuleDoc {

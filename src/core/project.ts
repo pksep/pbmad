@@ -7,6 +7,7 @@ import { asBoolean, asRecordArray, asString, asStringArray } from './values.js';
 import { isRecord } from '../shared/guards.js';
 import { PORTRAIT_KEYS, isImageAvatar } from '../shared/portraits.js';
 import type {
+  AgentContextSettings,
   AgentProfile,
   ModelTier,
   Pipeline,
@@ -17,6 +18,7 @@ import type {
 } from '../shared/types.js';
 
 export const CONFIG_DIR = '.pbmad';
+export const DEFAULT_CONTEXT_TOKENS = 2000;
 
 const MODEL_TIERS: readonly ModelTier[] = ['strong', 'balanced', 'cheap'];
 
@@ -145,10 +147,28 @@ function loadAgents(dir: string, problems: Problem[]): AgentProfile[] {
       avatar,
       skills: asStringArray(frontmatter.skills),
       file: relativePath,
+      context: parseAgentContext(frontmatter.context, relativePath, problems),
     });
   }
 
   return agents;
+}
+
+function parseAgentContext(value: unknown, file: string, problems: Problem[]): AgentContextSettings | undefined {
+  if (value === undefined) return undefined;
+
+  const maxTokens = isRecord(value) ? value.maxTokens ?? DEFAULT_CONTEXT_TOKENS : null;
+  const tourAudit = isRecord(value) ? value.tourAudit ?? null : null;
+  if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1
+    || (tourAudit !== null && tourAudit !== 'findings' && tourAudit !== 'qa')) {
+    problems.push({
+      level: 'error', file,
+      message: 'context ожидает положительное целое maxTokens и необязательное tourAudit: findings или qa',
+    });
+    return undefined;
+  }
+
+  return { maxTokens, tourAudit };
 }
 
 function loadPipelines(

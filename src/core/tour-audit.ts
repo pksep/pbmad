@@ -1,12 +1,14 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { analyzeInventory, renderReport, verifyAudit } from '../tour/findings.mjs';
 import { collectInventory } from '../tour/inventory.mjs';
+import { canonicalClient, cleanCheckoutRevision, saveTourContextEvidence } from './context-store.js';
 import { loadProject } from './project.js';
-import { createRun, readRun, runFile, updateRunStep } from './runs.js';
+import { startRunWithContext } from './run-context.js';
+import { readRun, runFile, updateRunStep } from './runs.js';
 import type { StepStatus } from '../shared/types.js';
 
 export const TOUR_PIPELINE = 'erp-tour-audit';
@@ -35,17 +37,6 @@ function writeArtifact(directory: string, name: string, content: string): void {
 
 function writeJson(directory: string, name: string, content: unknown): void {
   writeArtifact(directory, name, JSON.stringify(content, null, 2) + '\n');
-}
-
-function checkoutRevision(client: string): string | null {
-  const git = (args: string[]): string => execFileSync('git', args, {
-    cwd: client, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
-  }).trim();
-  try {
-    return git(['status', '--porcelain', '--untracked-files=normal']) ? null : git(['rev-parse', 'HEAD']);
-  } catch {
-    return null;
-  }
 }
 
 function cachedArtifact<T>(file: string): T | undefined {
@@ -82,12 +73,13 @@ function reviewMenu(client: string, directory: string): MenuReview {
 
 export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   const started = performance.now();
-  const client = resolve(options.client);
-  if (!existsSync(join(client, 'src/router/routes.ts'))) {
+  if (!existsSync(join(options.client, 'src/router/routes.ts'))) {
     throw new Error('В --client нужен корень sep_erp_client с src/router/routes.ts');
   }
+  const client = canonicalClient(options.client);
 
-  const pipeline = loadProject(options.dir).pipelines.find(item => item.id === TOUR_PIPELINE);
+  const snapshot = loadProject(options.dir);
+  const pipeline = snapshot.pipelines.find(item => item.id === TOUR_PIPELINE);
   if (!pipeline) throw new Error('Установите профиль командой «pbmad tour init»');
 
   if ([options.id, options.resume].some(id => id !== undefined && !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(id))) {
@@ -95,7 +87,8 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   }
   if (options.id && options.resume) throw new Error('Используйте --id для нового запуска или --resume для продолжения');
 
-  const run = options.resume ? readRun(runFile(options.dir, options.resume)) : createRun(options.dir, pipeline, options.id);
+  const run = options.resume ? readRun(runFile(options.dir, options.resume))
+    : startRunWithContext(snapshot, pipeline, options.id, { client }).run;
   if (!run || run.pipeline !== TOUR_PIPELINE) throw new Error('Запуск аудита туров не найден');
   if (run.control !== 'active' || run.status === 'success') {
     throw new Error('Продолжение доступно для незавершённого активного аудита');
@@ -105,10 +98,12 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
 
   const output = resolve(options.output ?? join(options.dir, 'artifacts'));
   const directory = join(output, runId);
-  const manifest = { client, revision: checkoutRevision(client), schemaVersion: 1 };
+  const manifest = { client, revision: cleanCheckoutRevision(client), schemaVersion: 1 };
   if (options.resume) {
     const saved = cachedArtifact<typeof manifest>(join(directory, 'input.json'));
-    if (!saved || saved.client !== client) throw new Error('Укажите тот же --client и --out, что у исходного запуска');
+    if (!saved || !existsSync(saved.client) || canonicalClient(saved.client) !== client) {
+      throw new Error('Укажите тот же --client и --out, что у исходного запуска');
+    }
   } else {
     mkdirSync(output, { recursive: true });
     mkdirSync(directory);
@@ -176,6 +171,31 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
 
     begin('report');
     writeArtifact(directory, 'report.md', renderReport(client, directory, options.origin, audit, review));
+    if (!failed && manifest.revision && audit.revision === manifest.revision
+      && cleanCheckoutRevision(client) === manifest.revision) {
+      saveTourContextEvidence(options.dir, runId, {
+        client,
+        revision: manifest.revision,
+        report: join(directory, 'report.md'),
+        routes: audit.stats.pageRoutes,
+        uncovered: audit.stats.uncoveredRoutes,
+        steps: audit.stats.wordingSteps,
+        menuPassed: review.menu.passed,
+        checks: matrix,
+        rows: [
+          ...audit.coverage.filter(route => route.status === 'missing').map(route => ({
+            group: 'coverage', rule: 'missing-tour', file: route.file, line: null,
+            title: route.title ?? '', message: 'Не найдена регистрация тура для ' + route.path,
+            references: [route.pattern],
+          })),
+          ...audit.findings.map(issue => ({
+            group: issue.group, rule: issue.rule, file: issue.source.file, line: issue.source.line,
+            title: issue.title ?? '', message: (issue.confidence === 'candidate' ? 'Сверить. ' : '') + issue.message,
+            references: [...issue.components, ...issue.routes],
+          })),
+        ],
+      });
+    }
     const metrics = {
       schemaVersion: 1,
       runId,
