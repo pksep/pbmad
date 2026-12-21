@@ -63,6 +63,8 @@ function svg(body: string): string {
 }
 
 export const UI_ICON_BODIES = {
+  ship: '<path d="M8 2v9M5 8h7L8 3M2 11h12l-2 3H5z"/>',
+  graph: '<rect x="1.5" y="6" width="4" height="4"/><rect x="10.5" y="1.5" width="4" height="4"/><rect x="10.5" y="10.5" width="4" height="4"/><path d="M5.5 8H8m0-4.5v9m0-9h2.5m-2.5 9h2.5"/>',
   panel: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/>',
   play: '<path d="M4.5 3l8 5-8 5z" fill="currentColor"/>',
   split: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M8 2.5v11"/>',

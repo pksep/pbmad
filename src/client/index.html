@@ -4,14 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>PBMAD</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%2358a6ff'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#11111d" />
     <link rel="stylesheet" href="/assets/fonts.css" />
     <link rel="stylesheet" href="/assets/styles.css" />
   </head>
   <body>
     <div id="app">
       <header class="topbar">
-        <div class="topbar__brand">PBMAD</div>
+        <div class="topbar__brand"><i aria-hidden="true"></i>PBMAD</div>
         <div class="topbar__project">
           <select class="project-switch" id="project-switch" title="Проект"></select>
           <button class="icon-button" id="project-close" type="button" title="Закрыть проект"></button>
@@ -21,13 +21,18 @@
         <button class="icon-button" id="toggle-side" type="button" title="Открыть или скрыть редактор"></button>
       </header>
       <div class="workspace">
-        <nav class="sidebar">
+        <nav class="sidebar" aria-label="Проект">
           <div class="sidebar__create" id="sidebar-create" hidden></div>
           <div id="sidebar"></div>
         </nav>
         <main class="main">
           <div class="main__header" id="pipeline-header"></div>
-          <div class="graph-wrap">
+          <div class="pipeline-views" id="pipeline-views" hidden role="group" aria-label="Вид пайплайна">
+            <button type="button" id="show-ship" aria-controls="ship" aria-pressed="true">Палуба</button>
+            <button type="button" id="show-graph" aria-controls="graph-view" aria-pressed="false">Схема шагов</button>
+          </div>
+          <section class="ship-view" id="ship" aria-label="Палуба" hidden></section>
+          <div class="graph-wrap" id="graph-view" hidden>
             <div class="graph" id="graph"></div>
             <div class="zoom" id="zoom">
               <button type="button" data-zoom="out" title="Уменьшить">−</button>

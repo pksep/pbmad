@@ -19,6 +19,7 @@ import { renderGraph } from './graph.js';
 import { STATUS_LABELS, saveStatusIcon, uiIcon } from './icons.js';
 import { STATUS_OPTIONS, isRunActive, latestRun } from './selectors.js';
 import { renderSidebar } from './sidebar.js';
+import { Ship } from './ship.js';
 import { isEditableFile, isRecord } from '../shared/guards.js';
 import type {
   AgentProfile,
@@ -70,6 +71,7 @@ const state: AppState = {
 const projectMemory = new Map<string, ProjectMemory>();
 
 let editor: Editor;
+let ship: Ship;
 let saveStatus: SaveState = 'saved';
 let externalChange = false;
 let deleteArmed = false;
@@ -78,7 +80,8 @@ let saveTimer: number | null = null;
 let refreshTimer: number | null = null;
 let saveChain: Promise<void> = Promise.resolve();
 let zoom = 1;
-let sideOpen = true;
+let sideOpen = false;
+let pipelineView: 'ship' | 'graph' = 'ship';
 let panMode = false;
 let collapsedSections: Record<string, boolean> = loadCollapsed();
 let graphSize: GraphSize = { width: 0, height: 0 };
@@ -248,7 +251,7 @@ function renderAll(): void {
   }
 
   renderHeader();
-  renderGraphArea(activities);
+  renderPipelineView(activities);
   renderInspector();
   renderEditorHead();
   renderLive();
@@ -278,7 +281,7 @@ function renderLive(): void {
   const live = byId('live');
 
   live.classList.toggle('is-online', state.connected);
-  live.replaceChildren(element('i'));
+  live.replaceChildren(element('i'), textSpan('', state.connected ? 'На связи' : 'Нет связи'));
   live.title = state.connected ? 'Обновления в реальном времени' : 'Нет связи с сервером';
 }
 
@@ -299,10 +302,18 @@ function renderHeader(): void {
   const heading = element('h1');
   const controls = element('div', 'pipeline__controls');
   const meta = element('div', 'pipeline__meta');
+  const description = element('p', 'pipeline__description');
+  const edit = iconButton('edit', 'Открыть файл пайплайна');
 
   heading.textContent = pipeline.name;
   heading.title = pipeline.when;
   title.append(icon(run?.status ?? 'queued'), heading);
+  description.textContent = pipeline.description;
+  description.hidden = !pipeline.description;
+  edit.addEventListener('click', () => {
+    void openFile(pipeline.file);
+  });
+  controls.append(edit);
 
   if (run !== null) {
     const states = Object.values(run.steps);
@@ -327,7 +338,8 @@ function renderHeader(): void {
   } else {
     const startButton = iconButton('play', 'Запустить');
 
-    startButton.classList.add('icon-button--primary');
+    startButton.classList.add('icon-button--primary', 'pipeline__start');
+    startButton.append(textSpan('', 'Запустить'));
     startButton.addEventListener('click', () => {
       void handleStartRun();
     });
@@ -354,7 +366,8 @@ function renderHeader(): void {
 
   const problems = snapshot.problems.filter((problem) => problem.file === pipeline.file);
 
-  container.replaceChildren(top, meta);
+  meta.hidden = meta.childElementCount === 0;
+  container.replaceChildren(top, description, meta);
 
   if (problems.length > 0) {
     container.append(renderProblems(problems));
@@ -372,6 +385,29 @@ function renderProblems(problems: Problem[]): HTMLElement {
   }
 
   return list;
+}
+
+function renderPipelineView(activities: ReadonlyMap<string, AgentActivity>): void {
+  const pipeline = selectedPipeline();
+  const snapshot = state.snapshot;
+  const showShip = pipeline !== null && pipelineView === 'ship';
+  const showGraph = pipeline !== null && pipelineView === 'graph';
+
+  byId('pipeline-views').hidden = pipeline === null;
+  byId('ship').hidden = !showShip;
+  byId('graph-view').hidden = !showGraph;
+  byId('show-ship').setAttribute('aria-pressed', String(showShip));
+  byId('show-graph').setAttribute('aria-pressed', String(showGraph));
+  ship.render({
+    projectId: state.projectId,
+    pipeline,
+    run: pipeline !== null && snapshot !== null ? latestRun(snapshot, pipeline.id) : null,
+    agents: snapshot?.agents ?? [],
+    activities,
+    visible: showShip,
+  });
+
+  if (showGraph) renderGraphArea(activities);
 }
 
 function renderGraphArea(activities: ReadonlyMap<string, AgentActivity>): void {
@@ -881,7 +917,7 @@ async function loadProject(id: string): Promise<void> {
     return;
   }
 
-  await openFile(file);
+  await openFile(file, false);
 }
 
 async function switchProject(id: string): Promise<void> {
@@ -934,7 +970,7 @@ async function selectPipeline(id: string): Promise<void> {
   const pipeline = selectedPipeline();
 
   if (pipeline !== null) {
-    await openFile(pipeline.file);
+    await openFile(pipeline.file, false);
   }
 }
 
@@ -956,7 +992,7 @@ async function selectStep(stepId: string | null): Promise<void> {
   }
 }
 
-async function openFile(path: string): Promise<void> {
+async function openFile(path: string, reveal = true): Promise<void> {
   await flushSave();
   disarmDelete();
 
@@ -972,7 +1008,7 @@ async function openFile(path: string): Promise<void> {
     state.openFile = file.path;
     state.savedText = file.text;
     externalChange = false;
-    showSide();
+    if (reveal) showSide();
     editor.showFile(file.text);
     setSaveStatus('saved');
   } catch (error) {
@@ -1247,7 +1283,7 @@ function initSplitter(): void {
       return;
     }
 
-    const width = Math.min(900, Math.max(360, window.innerWidth - event.clientX));
+    const width = Math.min(900, window.innerWidth * 0.6, Math.max(300, window.innerWidth - event.clientX));
 
     workspace.style.setProperty('--side-width', `${width}px`);
   });
@@ -1263,6 +1299,9 @@ function initSplitter(): void {
 }
 
 async function init(): Promise<void> {
+  ship = new Ship(byId('ship'), (file) => {
+    void openFile(file);
+  });
   editor = new Editor(
     {
       body: byId('editor-body'),
@@ -1277,6 +1316,17 @@ async function init(): Promise<void> {
   byId('project-close').innerHTML = uiIcon('close');
   byId('zoom-fit').innerHTML = uiIcon('fit');
   byId('pan-toggle').innerHTML = uiIcon('hand');
+
+  for (const [view, iconName] of [['ship', 'ship'], ['graph', 'graph']] as const) {
+    const button = byId(`show-${view}`);
+    const glyph = element('span', 'pipeline-views__icon');
+    glyph.innerHTML = uiIcon(iconName);
+    button.prepend(glyph);
+    button.addEventListener('click', () => {
+      pipelineView = view;
+      renderPipelineView(currentActivities());
+    });
+  }
 
   editor.showEmpty();
   initSplitter();
