@@ -139,7 +139,7 @@ export function cleanLocalRuns(dir: string, dryRun = false, snapshot?: Run[]): C
         if (!keepRun) {
           discard(join(contextDir, 'scope.json'));
           for (const file of readdirSync(contextDir)) {
-            if (/^step-.+\.md$/.test(file)) discard(join(contextDir, file));
+            if (/^(?:step-.+\.md|verify-.+\.log)$/.test(file)) discard(join(contextDir, file));
           }
           if (!dryRun) removeEmptyDir(contextDir);
         }

@@ -584,7 +584,10 @@ async function handleRunStart(request: IncomingMessage, response: ServerResponse
     return;
   }
 
-  const { run } = startRunWithContext(snapshot, pipeline, asString(body.id) ?? undefined, { handoff: body.handoff !== false });
+  const { run } = startRunWithContext(snapshot, pipeline, asString(body.id) ?? undefined, {
+    handoff: body.handoff !== false,
+    eagerContexts: body.eagerContexts === true,
+  });
 
   sendJson(response, 201, run);
 }
@@ -745,7 +748,7 @@ async function handleRunStep(request: IncomingMessage, response: ServerResponse,
       result: body.result,
     }, { force });
 
-    if (status === 'in_progress') refreshStepContext(loadProject(entry.info.dir), run, stepId);
+    if (status === 'in_progress') refreshStepContext(entry.info.dir, run, stepId);
     sendJson(response, 200, run);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

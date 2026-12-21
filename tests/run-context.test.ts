@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { canonicalClient, latestTourContextEvidence, saveTourContextEvidence } from '../src/core/context-store.js';
+import { canonicalClient, contextPath, latestTourContextEvidence, saveTourContextEvidence } from '../src/core/context-store.js';
 import { cleanCheckoutRevision } from '../src/core/git.mjs';
 import { loadProject } from '../src/core/project.js';
 import { compactContext, refreshStepContext, startRunWithContext } from '../src/core/run-context.js';
@@ -45,13 +45,14 @@ test('передаёт только результаты непосредств�
   })) };
   for (const [id, handoff] of [['with', true], ['without', false]] as const) {
     const { contexts } = startRunWithContext(loadProject(dir), pipeline, id, { handoff });
-    assert.ok(contexts.every(context => !context.text.includes('Маршрут и право')));
+    assert.deepEqual(contexts, []);
+    assert.equal(existsSync(contextPath(dir, id, 'plan')), false);
     updateRunStep(dir, id, 'research', { status: 'success', result: { summary: 'Транзитивный факт' } });
     updateRunStep(dir, id, 'spare', { status: 'success', result: { summary: 'Чужой факт' } });
     updateRunStep(dir, id, 'analyze', { status: 'success', note: 'Внутренняя заметка', result });
     const run = updateRunStep(dir, id, 'verify', { status: 'failure', matrix: { router: 'failure' },
       result: { summary: 'Не прошла проверка.' } });
-    const context = refreshStepContext(loadProject(dir), run, 'plan');
+    const context = refreshStepContext(dir, run, 'plan');
     assert.ok(context);
     assert.match(context.text, /verify: failure \(router=failure\)/);
     assert.doesNotMatch(context.text, /Транзитивный факт|Чужой факт|Внутренняя заметка/);
@@ -86,8 +87,9 @@ test('профиль получает факты выбранного пакет
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, value);
   }
-  write(join(dir, 'agents', 'qa.md'), '---\nid: qa\ncontext: { project: [checks, package] }\n---\nПроверь виджет.\n');
-  write(join(dir, 'pipelines', 'demo.md'), '---\nsteps: [{ id: check, agent: qa }]\n---\n## check\nЗапусти целевые проверки.\n');
+  write(join(dir, 'agents', 'qa.md'), '---\nid: qa\ncontext: { project: [checks, package, sources] }\n---\nПроверь виджет.\n');
+  write(join(dir, 'rules', 'widget.md'), '---\ntitle: Правила виджета\n---\n- Проверяй публичные импорты виджета.\n');
+  write(join(dir, 'pipelines', 'demo.md'), '---\nrules: [widget]\nsteps: [{ id: check, agent: qa }]\n---\n## check\nЗапусти целевые проверки.\n');
   write(join(repo, 'AGENTS.md'), 'Инструкции пакета');
   write(join(repo, 'src', 'index.ts'), 'export {};');
   const pkg = join(repo, 'package.json');
@@ -99,16 +101,33 @@ test('профиль получает факты выбранного пакет
   const [pipeline] = snapshot.pipelines;
   assert.ok(pipeline);
   assert.deepEqual(snapshot.problems, []);
-  const { run, contexts } = startRunWithContext(snapshot, pipeline, 'demo', { repo, focus: ['src\\index.ts'] });
+  const { run, contexts } = startRunWithContext(snapshot, pipeline, 'demo', { repo, focus: ['src\\index.ts'], eagerContexts: true });
   const packet = contexts[0];
   assert.ok(packet);
   assert.match(packet.text, /Найденные файлы задачи: src\/index\.ts/);
   assert.match(packet.text, /Правила рабочего каталога: AGENTS\.md/);
   assert.match(packet.text, /@example\/widget · pnpm@10\.0\.0 · private/);
   assert.match(packet.text, /Публичные импорты: \., \.\/styles/);
+  assert.match(packet.text, /Проверяй публичные импорты виджета/);
   assert.match(packet.text, /Скрипты package\.json \(pnpm@10\.0\.0\): test:widget/);
   assert.match(packet.text, /Меняют файлы: lint/);
-  assert.doesNotMatch(packet.text, /should-not-be-copied|Исходники:/);
+  assert.doesNotMatch(packet.text, /should-not-be-copied|Исходники:|Область:/);
+
+  const fallback = startRunWithContext(snapshot, pipeline, 'unknown', { repo, focus: ['Missing.vue'] });
+  const fallbackPacket = refreshStepContext(dir, fallback.run, 'check');
+  assert.match(fallbackPacket?.text ?? '', /Область: Missing\.vue/);
+  assert.match(fallbackPacket?.text ?? '', /Исходники: src\/index\.ts/);
+
+  const concise = refreshStepContext(dir, run, 'check', true);
+  assert.ok(concise);
+  assert.equal(concise.maxTokens, Math.floor(packet.maxTokens * 0.8));
+  assert.ok(concise.tokensUpperBound <= concise.maxTokens);
+  assert.ok(concise.tokensUpperBound < packet.tokensUpperBound);
+  assert.match(concise?.text ?? '', /Правила рабочего каталога: AGENTS\.md/);
+  assert.match(concise?.text ?? '', /Запусти целевые проверки\./);
+  assert.match(concise?.text ?? '', /test:widget/);
+  assert.match(concise?.text ?? '', /\.pbmad\/rules\/widget\.md/);
+  assert.doesNotMatch(concise?.text ?? '', /Проверяй публичные импорты виджета|Публичные импорты|@example\/widget|Исходники:/);
 
   write(pkg, JSON.stringify({ scripts: { 'test:layout': 'bun test' } }));
   const updated = refreshStepContext(loadProject(dir), run, 'check');
@@ -175,7 +194,7 @@ test('собирает контекст из последнего успешно
   assert.equal(latestTourContextEvidence(dir, loadProject(dir).runs, client, revision)?.runId, stored.id);
   const storedState = updateRunStep(dir, stored.id, 'report', { status: 'success' });
   writeRun(dir, { ...storedState, updatedAt: new Date(Date.now() + 1000).toISOString() });
-  const { run, contexts } = startRunWithContext(loadProject(dir), update, 'work', { focus: ['Settings.vue'] });
+  const { run, contexts } = startRunWithContext(loadProject(dir), update, 'work', { focus: ['Settings.vue'], eagerContexts: true });
   const [pew, qa] = contexts;
   assert.ok(pew && qa);
   assert.ok(pew.tokensUpperBound <= pew.maxTokens && qa.tokensUpperBound <= qa.maxTokens);
@@ -185,10 +204,11 @@ test('собирает контекст из последнего успешно
   assert.doesNotMatch(pew.text + qa.text, /Чужой экран/);
   assert.ok(pew.text.indexOf('filter') < pew.text.indexOf('control'));
   assert.ok(qa.text.indexOf('control') < qa.text.indexOf('filter'));
+  assert.match(refreshStepContext(dir, run, 'verify')?.text ?? '', /Аудит stored/);
 
   write('src/router/routes.ts', 'export const routes = [1];');
   const updated = updateRunStep(dir, run.id, 'edit', { status: 'success', matrix: { docs: 'success' } });
-  const refreshed = refreshStepContext(loadProject(dir), updated, 'verify');
+  const refreshed = refreshStepContext(dir, updated, 'verify');
   assert.ok(refreshed);
   assert.equal(refreshed.path, qa.path);
   assert.equal(readFileSync(qa.path, 'utf8'), refreshed.text);

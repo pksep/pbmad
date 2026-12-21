@@ -7,20 +7,20 @@ rules: [erp-tour]
 steps:
   - id: inventory
     name: Маршруты, компоненты и туры
-    agent: erp-tour-auditor
+    agent: docs
     skills: [erp-tour]
   - id: audit
     name: Покрытие и формулировки
-    agent: erp-tour-auditor
+    agent: docs
     needs: [inventory]
   - id: review
     name: Проверка маршрутов, исходников и меню
-    agent: erp-tour-auditor
+    agent: docs
     needs: [audit]
     matrix: [router, sources, menu, browser]
   - id: report
     name: Отчёт и метрики
-    agent: erp-tour-auditor
+    agent: docs
     needs: [review]
 ---
 

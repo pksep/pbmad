@@ -1,12 +1,37 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { findProjectDir, loadProject } from '../src/core/project.js';
+import { refreshStepContext } from '../src/core/run-context.js';
+import { readRun } from '../src/core/runs.js';
 
 const AGENT = '---\nid: dev\nname: Разработчик\nmodel: strong\n---\n\nОписание.\n';
+
+test('перенаправляет старые назначения на объединённый профиль без переписывания журналов', () => {
+  const journal = JSON.stringify({ id: 'legacy', pipeline: 'tour', steps: { audit: { status: 'in_progress', agent: 'erp-tour-auditor' } } });
+  const dir = createProject({
+    'agents/docs.md': '---\nid: docs\nname: Билли Бонс\nskills: [docs, erp-tour]\n---\nПроверь тур.\n',
+    'pipelines/tour.md': '---\nsteps: [{ id: audit, agent: erp-tour-auditor }]\n---\n## audit\nПроверь.\n',
+    'runs/legacy.json': journal,
+  });
+  const file = join(dir, 'runs/legacy.json');
+  const snapshot = loadProject(dir);
+  const run = readRun(file);
+  assert.ok(run);
+  assert.deepEqual(snapshot.problems, []);
+  assert.equal(snapshot.pipelines[0]?.steps[0]?.agent, 'docs');
+  assert.equal(snapshot.runs[0]?.steps.audit?.agent, 'docs');
+  assert.match(refreshStepContext(snapshot, run, 'audit')?.text ?? '', /Билли Бонс/);
+  assert.equal(readFileSync(file, 'utf8'), journal);
+
+  writeFileSync(join(dir, 'agents/erp-tour-auditor.md'), '---\nname: Аудитор проекта\n---\nСобственные правила.\n');
+  const custom = loadProject(dir);
+  assert.equal(custom.pipelines[0]?.steps[0]?.agent, 'erp-tour-auditor');
+  assert.equal(custom.runs[0]?.steps.audit?.agent, 'erp-tour-auditor');
+});
 
 function createProject(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'pbmad-project-'));

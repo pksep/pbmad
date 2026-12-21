@@ -1,13 +1,16 @@
 import type { ParsedArgs, HubInfo } from './cli-types.js';
 import { spawn } from 'node:child_process';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
+import { parseDocument } from './core/frontmatter.js';
 import { cleanLocalRuns } from './core/retention.js';
 import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
+import { verifyRunStep } from './core/verify.js';
 import {
   listRuns,
   readRun,
@@ -24,6 +27,8 @@ import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, RunControl, StepStatu
 
 const TEMPLATE_DIR = fileURLToPath(new URL('../templates/starter/', import.meta.url));
 const TOUR_TEMPLATE_DIR = fileURLToPath(new URL('../templates/erp-tour/', import.meta.url));
+const LEGACY_DOCS_PROFILE_HASH = '32e21c4b60767c46fb2494410cd0899e47b3a04281deddf7c80593149c3570fe';
+const LEGACY_TOUR_PROFILE_HASH = '52102fa621f0c59c50898afee5c16399ee20ef596476a061253b91545d54bde1';
 const DEFAULT_PORT = 4173;
 const HUB_TIMEOUT_MS = 1500;
 const HUB_WAIT_ATTEMPTS = 50;
@@ -60,15 +65,20 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad tour audit --client <path> [--dir <path>] [--id <id> | --resume <id>] [--out <path>] [--url <origin>]
       Запустить аудит туров клиента SEP ERP и сохранить Markdown, JSON и метрики.
 
-  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--repo <path>] [--client <path>] [--focus <components,...>] [--no-handoff]
-      Начать запуск пайплайна и собрать контекст для его шагов.
+  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--repo <path>] [--client <path>] [--focus <components,...>] [--no-handoff] [--eager-contexts]
+      Начать запуск. Контекст собирается при активации шага или по запросу.
 
   pbmad run context <run> <step> [--dir <path>]
       Обновить и вывести контекст шага.
 
-  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--result <json-file>] [--force]
+  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--summary <text> | --result <json-file>] [--context [brief|none]] [--force]
       Обновить состояние шага. Статусы: ${STEP_STATUSES.join(', ')}.
+      --context выводит пакет при in_progress, brief сокращает пакет, none пропускает сборку.
+      --summary сохраняет короткий результат.
       На паузе и после отмены обновления отклоняются; --force обходит это.
+
+  pbmad run verify <run> <step> [--check <id>] [--dir <path>] -- <программа> [аргументы...]
+      Выполнить локальную проверку из рабочего каталога шага и записать результат. --check выбирает ячейку матрицы.
 
   pbmad run pause <run> [--dir <path>]
       Поставить запуск на паузу.
@@ -403,9 +413,10 @@ async function commandTour(command: string | undefined, flags: Map<string, strin
     const target = join(startDirectory(flags), CONFIG_DIR);
     const result = { created: 0, skipped: 0 };
     copyTree(TOUR_TEMPLATE_DIR, target, flags.get('force') === true, result);
-    for (const file of ['qa.md', 'flint.jpg']) {
+    for (const file of ['bones.jpg', 'qa.md', 'flint.jpg']) {
       copyTemplateFile(join(TEMPLATE_DIR, 'agents', file), join(target, 'agents', file), false, result);
     }
+    installTourWriter(target, flags.get('force') === true, result);
     console.log('Профиль туров ERP установлен в ' + target + '. Файлов: ' + result.created
       + ', пропущено: ' + result.skipped + '.');
     return 0;
@@ -431,6 +442,29 @@ async function commandTour(command: string | undefined, flags: Map<string, strin
   });
 }
 
+function installTourWriter(target: string, force: boolean, result: { created: number; skipped: number }): void {
+  const writer = join(target, 'agents', 'docs.md');
+  const legacy = join(target, 'agents', 'erp-tour-auditor.md');
+  copyTemplateFile(join(TEMPLATE_DIR, 'agents', 'docs.md'), writer,
+    force || hasProfileHash(writer, LEGACY_DOCS_PROFILE_HASH), result);
+
+  const { frontmatter } = parseDocument(readFileSync(writer, 'utf8'));
+  if (!Array.isArray(frontmatter.skills) || !frontmatter.skills.includes('erp-tour')) {
+    console.warn('Сохранён пользовательский профиль docs. Добавьте в него навык erp-tour и настройки контекста туров.');
+    return;
+  }
+  const backup = legacy + '.bak';
+  if (hasProfileHash(legacy, LEGACY_TOUR_PROFILE_HASH) && !existsSync(backup)) {
+    renameSync(legacy, backup);
+  }
+}
+
+function hasProfileHash(file: string, hash: string): boolean {
+  if (!existsSync(file)) return false;
+  const text = readFileSync(file, 'utf8').trim().replaceAll('\r\n', '\n');
+  return createHash('sha256').update(text).digest('hex') === hash;
+}
+
 function writeProjectName(file: string, name: string): void {
   const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
 
@@ -443,7 +477,7 @@ function writeProjectName(file: string, name: string): void {
 }
 
 function commandList(flags: Map<string, string | boolean>): number {
-  const snapshot = loadProject(requireProjectDir(flags));
+  const snapshot = loadProject(requireProjectDir(flags), false);
 
   for (const pipeline of snapshot.pipelines) {
     console.log(`${pipeline.id} — ${pipeline.name}`);
@@ -466,7 +500,7 @@ function commandList(flags: Map<string, string | boolean>): number {
 }
 
 function commandCheck(flags: Map<string, string | boolean>): number {
-  const snapshot = loadProject(requireProjectDir(flags));
+  const snapshot = loadProject(requireProjectDir(flags), false);
 
   printProblems(snapshot);
 
@@ -480,7 +514,7 @@ function commandCheck(flags: Map<string, string | boolean>): number {
   return errors > 0 ? 1 : 0;
 }
 
-function commandRun(command: string[], flags: Map<string, string | boolean>): number {
+async function commandRun(command: string[], flags: Map<string, string | boolean>, executable: string[]): Promise<number> {
   const dir = requireProjectDir(flags);
   const action = command[0];
 
@@ -490,6 +524,19 @@ function commandRun(command: string[], flags: Map<string, string | boolean>): nu
 
   if (action === 'step') {
     return runStep(dir, command.slice(1), flags);
+  }
+
+  if (action === 'verify') {
+    const [, runId, stepId] = command;
+    const [program, ...args] = executable;
+    if (!isRunId(runId) || !stepId || command.length !== 3 || !program) {
+      throw new Error('Ожидается: pbmad run verify <run> <step> -- <программа> [аргументы...]');
+    }
+    const check = flagText(flags, 'check');
+    if (flags.has('check') && !check) throw new Error('Укажите имя проверки после --check');
+    const result = await verifyRunStep({ dir, runId, stepId, command: [program, ...args], check: check ?? undefined });
+    console.log(result.summary);
+    return result.code;
   }
 
   if (action === 'context') {
@@ -524,6 +571,7 @@ function runStart(dir: string, pipelineId: string | undefined, flags: Map<string
     client: flagText(flags, 'client') ?? undefined,
     focus: flagText(flags, 'focus')?.split(','),
     handoff: flags.get('no-handoff') !== true,
+    eagerContexts: flags.get('eager-contexts') === true,
   });
 
   console.log(`Запуск создан: ${run.id}`);
@@ -540,6 +588,10 @@ function runStep(dir: string, args: string[], flags: Map<string, string | boolea
   if (runId === undefined || stepId === undefined || !isStepStatus(status)) {
     throw new Error(`Ожидается: pbmad run step <run> <step> <status>. Статусы: ${STEP_STATUSES.join(', ')}`);
   }
+  const contextMode = flags.get('context');
+  if (contextMode !== undefined && ((contextMode !== true && contextMode !== 'brief' && contextMode !== 'none') || status !== 'in_progress')) {
+    throw new Error('Укажите --context, --context brief или --context none при in_progress');
+  }
 
   const run = updateRunStep(dir, runId, stepId, {
     status,
@@ -550,15 +602,24 @@ function runStep(dir: string, args: string[], flags: Map<string, string | boolea
   }, { force: flags.get('force') === true });
 
   console.log(`${run.id} / ${stepId}: ${status}. Запуск: ${run.status}.`);
-  if (status === 'in_progress') {
-    const context = refreshStepContext(loadProject(dir), run, stepId);
-    if (context) printContextPath(context);
+  if (status === 'in_progress' && contextMode !== 'none') {
+    const context = refreshStepContext(dir, run, stepId, contextMode === 'brief');
+    if (context) {
+      if (contextMode !== undefined) process.stdout.write(context.text);
+      else printContextPath(context);
+    }
   }
 
   return 0;
 }
 
 function readStepResult(flags: Map<string, string | boolean>): unknown {
+  if (flags.has('summary')) {
+    if (flags.has('result')) throw new Error('Укажите один флаг: --summary или --result');
+    const summary = flagText(flags, 'summary');
+    if (!summary?.trim()) throw new Error('В --summary укажите краткий результат шага');
+    return { summary };
+  }
   if (!flags.has('result')) return undefined;
 
   const path = flagText(flags, 'result');
@@ -587,7 +648,7 @@ function runContext(dir: string, runId: string | undefined, stepId: string | und
   const run = readRun(runFile(dir, runId));
   if (!run) throw new Error(`Запуск "${runId}" не найден`);
 
-  const context = refreshStepContext(loadProject(dir), run, stepId);
+  const context = refreshStepContext(dir, run, stepId);
   if (!context) throw new Error(`У шага "${stepId}" нет профиля агента`);
 
   process.stdout.write(context.text);
@@ -706,7 +767,9 @@ function openBrowser(url: string): void {
 }
 
 async function main(): Promise<number> {
-  const { command, flags } = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const separator = argv.indexOf('--');
+  const { command, flags } = parseArgs(separator === -1 ? argv : argv.slice(0, separator));
   const name = command[0] ?? 'help';
 
   switch (name) {
@@ -734,7 +797,7 @@ async function main(): Promise<number> {
     case 'tour':
       return commandTour(command[1], flags);
     case 'run':
-      return commandRun(command.slice(1), flags);
+      return commandRun(command.slice(1), flags, separator === -1 ? [] : argv.slice(separator + 1));
     case 'help':
       console.log(USAGE);
 

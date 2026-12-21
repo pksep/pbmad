@@ -7,10 +7,10 @@ rules: [erp-tour]
 steps:
   - id: inventory
     name: Сверка пользовательских сценариев
-    agent: erp-tour-auditor
+    agent: docs
   - id: update
     name: Шаги, привязки и справка
-    agent: erp-tour-auditor
+    agent: docs
     needs: [inventory]
   - id: testing
     name: Проверка шагов и запуска
