@@ -1,24 +1,28 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
-import { parseDocument } from './frontmatter.js';
+import { parseDocument, stepSections } from './frontmatter.js';
 import { listRuns } from './runs.js';
 import { asBoolean, asRecordArray, asString, asStringArray } from './values.js';
 import { isRecord } from '../shared/guards.js';
 import { PORTRAIT_KEYS, isImageAvatar } from '../shared/portraits.js';
 import type {
+  AgentContextSettings,
   AgentProfile,
   ModelTier,
   Pipeline,
   PipelineStep,
   Problem,
+  ProjectContextSection,
   ProjectSnapshot,
   RuleDoc,
 } from '../shared/types.js';
 
 export const CONFIG_DIR = '.pbmad';
+export const DEFAULT_CONTEXT_TOKENS = 2000;
 
 const MODEL_TIERS: readonly ModelTier[] = ['strong', 'balanced', 'cheap'];
+const PROJECT_CONTEXT_SECTIONS = new Set<ProjectContextSection>(['sources', 'package', 'checks', 'docs', 'git']);
 
 export function findProjectDir(startDir: string): string | null {
   let current = resolve(startDir);
@@ -62,6 +66,10 @@ export function loadProject(dir: string): ProjectSnapshot {
 
 export function toRelativePath(dir: string, file: string): string {
   return relative(dir, file).split(sep).join('/');
+}
+
+export function projectName(dir: string): string {
+  return readProjectFile(dir, []).name;
 }
 
 function readProjectFile(dir: string, problems: Problem[]): { name: string; repos: string[] } {
@@ -145,10 +153,30 @@ function loadAgents(dir: string, problems: Problem[]): AgentProfile[] {
       avatar,
       skills: asStringArray(frontmatter.skills),
       file: relativePath,
+      context: parseAgentContext(frontmatter.context, relativePath, problems),
     });
   }
 
   return agents;
+}
+
+function parseAgentContext(value: unknown, file: string, problems: Problem[]): AgentContextSettings | undefined {
+  if (value === undefined) return undefined;
+
+  const maxTokens = isRecord(value) ? value.maxTokens ?? DEFAULT_CONTEXT_TOKENS : null;
+  const tourAudit = isRecord(value) ? value.tourAudit ?? null : null;
+  const project = isRecord(value) ? value.project : undefined;
+  if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1
+    || (tourAudit !== null && tourAudit !== 'findings' && tourAudit !== 'qa')
+    || (project !== undefined && (!Array.isArray(project) || !project.every(section => PROJECT_CONTEXT_SECTIONS.has(section))))) {
+    problems.push({
+      level: 'error', file,
+      message: 'context ожидает положительное целое maxTokens, tourAudit: findings или qa и project: [sources, package, checks, docs, git]',
+    });
+    return undefined;
+  }
+
+  return { maxTokens, tourAudit, ...(project ? { project: [...new Set(project as ProjectContextSection[])] } : {}) };
 }
 
 function loadPipelines(
@@ -249,6 +277,7 @@ function validatePipeline(
   };
 
   const ids = new Set<string>();
+  const sections = stepSections(body);
 
   for (const step of pipeline.steps) {
     if (ids.has(step.id)) {
@@ -277,7 +306,7 @@ function validatePipeline(
       report('warning', `у гейта "${step.id}" указан агент — он не используется`);
     }
 
-    if (!hasSection(body, step.id)) {
+    if (!sections.has(step.id)) {
       report('warning', `у шага "${step.id}" нет секции с инструкциями (## ${step.id})`);
     }
   }
@@ -341,12 +370,6 @@ function findCycle(steps: PipelineStep[]): string[] | null {
   }
 
   return null;
-}
-
-function hasSection(body: string, stepId: string): boolean {
-  const escaped = stepId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-  return new RegExp(`^##\\s+${escaped}\\s*$`, 'm').test(body);
 }
 
 function firstHeading(body: string): string | null {

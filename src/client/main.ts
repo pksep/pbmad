@@ -1,3 +1,4 @@
+import type { AgentActivity, AppState, EditorMode, GraphSize, ProjectMemory, SaveState, SectionId, UiIconName } from './types.js';
 import {
   controlRun,
   createFile,
@@ -10,15 +11,15 @@ import {
   startRun,
   updateStep,
 } from './api.js';
-import { agentActivity, type AgentActivity } from './activities.js';
+import { agentActivities } from './activities.js';
 import { setAvatar } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
-import { Editor, type EditorMode } from './editor.js';
-import { renderGraph, type GraphSize } from './graph.js';
-import { STATUS_LABELS, saveStatusIcon, uiIcon, type SaveState, type UiIconName } from './icons.js';
+import { Editor } from './editor.js';
+import { renderGraph } from './graph.js';
+import { STATUS_LABELS, saveStatusIcon, uiIcon } from './icons.js';
 import { STATUS_OPTIONS, isRunActive, latestRun } from './selectors.js';
-import { renderSidebar, type SectionId } from './sidebar.js';
-import { isRecord } from '../shared/guards.js';
+import { renderSidebar } from './sidebar.js';
+import { isEditableFile, isRecord } from '../shared/guards.js';
 import type {
   AgentProfile,
   ChangeEvent,
@@ -31,26 +32,6 @@ import type {
   StepStatus,
 } from '../shared/types.js';
 
-type SaveStatus = SaveState;
-
-interface AppState {
-  projects: ProjectInfo[];
-  projectId: string | null;
-  snapshot: ProjectSnapshot | null;
-  selectedPipelineId: string | null;
-  selectedStepId: string | null;
-  openFile: string | null;
-  savedText: string;
-  clientId: string;
-  connected: boolean;
-}
-
-interface ProjectMemory {
-  pipelineId: string | null;
-  stepId: string | null;
-  openFile: string | null;
-}
-
 const SAVE_DELAY_MS = 350;
 const REFRESH_DELAY_MS = 120;
 const TOAST_MS = 4500;
@@ -59,7 +40,7 @@ const DEFAULT_SIDE_WIDTH = 480;
 const MIN_ZOOM = 0.4;
 const MAX_ZOOM = 1.5;
 
-const SAVE_STATUS_LABELS: Record<SaveStatus, string> = {
+const SAVE_STATUS_LABELS: Record<SaveState, string> = {
   saved: 'Сохранено',
   saving: 'Сохранение…',
   error: 'Не сохранено',
@@ -71,8 +52,6 @@ const EDITOR_MODES: ReadonlyArray<{ mode: EditorMode; label: string; icon: UiIco
   { mode: 'edit', label: 'Редактор', icon: 'edit' },
   { mode: 'preview', label: 'Просмотр', icon: 'preview' },
 ];
-
-const EDITABLE_FILE_PATTERN = /^(rules|pipelines)\/.+\.md$/i;
 
 const SIDEBAR_STORAGE_KEY = 'pbmad.sidebar.collapsed';
 
@@ -91,7 +70,7 @@ const state: AppState = {
 const projectMemory = new Map<string, ProjectMemory>();
 
 let editor: Editor;
-let saveStatus: SaveStatus = 'saved';
+let saveStatus: SaveState = 'saved';
 let externalChange = false;
 let deleteArmed = false;
 let deleteTimer: number | null = null;
@@ -188,10 +167,6 @@ function statusLabel(status: StepStatus, step: PipelineStep): string {
   return STATUS_LABELS[status];
 }
 
-function isEditableFile(file: string): boolean {
-  return EDITABLE_FILE_PATTERN.test(file);
-}
-
 function pipelineIdOf(path: string): string {
   const name = path.split('/').pop() ?? path;
 
@@ -232,25 +207,17 @@ function toggleSection(section: SectionId): void {
 }
 
 function currentActivities(): Map<string, AgentActivity> {
-  const result = new Map<string, AgentActivity>();
   const snapshot = state.snapshot;
-
-  if (snapshot === null) {
-    return result;
-  }
+  if (snapshot === null) return new Map();
 
   const pipeline = selectedPipeline();
   const run = pipeline === null ? null : latestRun(snapshot, pipeline.id);
-
-  for (const agent of snapshot.agents) {
-    result.set(agent.id, agentActivity(agent, pipeline, run));
-  }
-
-  return result;
+  return agentActivities(snapshot.agents, pipeline, run);
 }
 
 function renderAll(): void {
   const snapshot = state.snapshot;
+  const activities = currentActivities();
 
   renderProjectSwitch();
 
@@ -276,12 +243,12 @@ function renderAll(): void {
           toggleSection(section);
         },
       },
-      { collapsed: collapsedSections, activities: currentActivities(), projectId: state.projectId },
+      { collapsed: collapsedSections, activities, projectId: state.projectId },
     );
   }
 
   renderHeader();
-  renderGraphArea();
+  renderGraphArea(activities);
   renderInspector();
   renderEditorHead();
   renderLive();
@@ -369,8 +336,9 @@ function renderHeader(): void {
 
   top.append(title, controls);
 
+  const rules = new Map(snapshot.rules.map(rule => [rule.id, rule]));
   for (const ruleId of pipeline.rules) {
-    const rule = snapshot.rules.find((item) => item.id === ruleId);
+    const rule = rules.get(ruleId);
     const chip = element('button', 'chip');
 
     chip.type = 'button';
@@ -406,7 +374,7 @@ function renderProblems(problems: Problem[]): HTMLElement {
   return list;
 }
 
-function renderGraphArea(): void {
+function renderGraphArea(activities: ReadonlyMap<string, AgentActivity>): void {
   const container = byId('graph');
   const pipeline = selectedPipeline();
   const snapshot = state.snapshot;
@@ -433,7 +401,7 @@ function renderGraphArea(): void {
         void selectStep(stepId);
       },
     },
-    currentActivities(),
+    activities,
     state.projectId,
   );
 
@@ -670,6 +638,14 @@ function renderInspector(): void {
   if (stepState !== undefined && stepState.note.length > 0) {
     rows.append(inspectorRow('Заметка', stepState.note));
   }
+  if (stepState?.result) {
+    rows.append(inspectorRow('Результат', stepState.result.summary));
+    for (const { text, source } of stepState.result.facts) {
+      const location = source ? ` · ${source.path}${source.line === undefined ? '' : ':' + source.line}` : '';
+      rows.append(inspectorRow('Факт', text + location));
+    }
+    for (const question of stepState.result.openQuestions) rows.append(inspectorRow('Вопрос', question));
+  }
 
   container.hidden = false;
   container.replaceChildren(head, rows);
@@ -745,7 +721,7 @@ function renderEditorHead(): void {
   container.replaceChildren(textSpan('editor-head__path', state.openFile), status, actions);
 }
 
-function setSaveStatus(status: SaveStatus): void {
+function setSaveStatus(status: SaveState): void {
   saveStatus = status;
 
   const node = document.getElementById('save-status');

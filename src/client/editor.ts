@@ -1,18 +1,5 @@
+import type { EditorMode, EditorElements, TextRange } from './types.js';
 import { renderMarkdown } from './markdown.js';
-
-export type EditorMode = 'split' | 'edit' | 'preview';
-
-export interface EditorElements {
-  body: HTMLElement;
-  input: HTMLTextAreaElement;
-  preview: HTMLElement;
-  empty: HTMLElement;
-}
-
-interface TextRange {
-  start: number;
-  end: number;
-}
 
 export class Editor {
   private readonly elements: EditorElements;

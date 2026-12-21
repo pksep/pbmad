@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -124,6 +124,58 @@ test('проекты восстанавливаются из файла сост
     assert.equal(second.projects()[0]?.name, 'restored');
   } finally {
     await second.close();
+  }
+});
+
+test('веб-запуск собирает контекст и обновляет его при активации шага', async () => {
+  const root = createProject('context');
+  const handle = await startServer({ port: 0, stateFile: null });
+
+  try {
+    const project = handle.register(root).id;
+    const post = (name: string, body: Record<string, string>) => call(`${handle.url}api/runs/${name}`, {
+      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ project, ...body }),
+    });
+    const started = await post('start', { pipeline: 'demo', id: 'check' });
+    assert.equal(started.status, 201);
+    const path = join(root, '.pbmad', 'contexts', 'run-check', 'step-build.md');
+    assert.match(readFileSync(path, 'utf8'), /Собери\./);
+
+    writeFileSync(join(root, '.pbmad', 'agents', 'dev.md'), '---\nid: dev\n---\nПроверь сборку.\n', 'utf8');
+    const active = await post('step', { runId: 'check', step: 'build', status: 'in_progress' });
+    assert.equal(active.status, 200);
+    assert.match(readFileSync(path, 'utf8'), /Проверь сборку\./);
+  } finally {
+    await handle.close();
+  }
+});
+
+test('API сохраняет результат и применяет переключатель передачи к следующему шагу', async () => {
+  const root = createProject('handoff');
+  const dir = join(root, '.pbmad');
+  writeFileSync(join(dir, 'pipelines', 'demo.md'), [
+    '---', 'steps:', '  - { id: build, agent: dev }', '  - { id: review, agent: dev, needs: [build] }',
+    '---', '## build', 'Собери.', '## review', 'Проверь.',
+  ].join('\n'));
+  const handle = await startServer({ port: 0, stateFile: null });
+  try {
+    const project = handle.register(root).id;
+    const post = (name: string, body: Record<string, unknown>) => call(`${handle.url}api/runs/${name}`, {
+      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ project, ...body }),
+    });
+    for (const [runId, handoff] of [['with', true], ['without', false]] as const) {
+      assert.equal((await post('start', { pipeline: 'demo', id: runId, handoff })).status, 201);
+      assert.equal((await post('step', { runId, step: 'build', status: 'success', result: { facts: [] } })).status, 400);
+      const saved = await post('step', { runId, step: 'build', status: 'success', result: { summary: 'Отчёт собран.' } });
+      assert.equal(saved.status, 200);
+      assert.match(JSON.stringify(saved.data), /Отчёт собран/);
+      assert.equal((await post('step', { runId, step: 'review', status: 'in_progress' })).status, 200);
+      const packet = readFileSync(join(dir, 'contexts', 'run-' + runId, 'step-review.md'), 'utf8');
+      assert.match(packet, /build: success/);
+      assert.equal(packet.includes('Отчёт собран.'), handoff);
+    }
+  } finally {
+    await handle.close();
   }
 });
 

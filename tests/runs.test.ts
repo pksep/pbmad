@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { createRun, listRuns, readRun, runFile, setRunControl, updateRunStep } from '../src/core/runs.js';
+import { createRun, listRuns, readRun, runFile, runLockFile, setRunControl, updateRunStep } from '../src/core/runs.js';
 import type { Pipeline } from '../src/shared/types.js';
 
 const PIPELINE: Pipeline = {
@@ -23,6 +23,39 @@ const PIPELINE: Pipeline = {
 function createDir(): string {
   return mkdtempSync(join(tmpdir(), 'pbmad-runs-'));
 }
+
+test('записывает результат вместе со статусом и отклоняет неверные данные без изменения журнала', () => {
+  const dir = createDir();
+  const run = createRun(dir, PIPELINE, 'result');
+  const file = runFile(dir, run.id);
+  const result = { summary: 'Готово', facts: [{ text: 'Проверен экспорт', source: { path: 'src/Export.vue', line: 12 } }] };
+
+  assert.throws(() => updateRunStep(dir, run.id, 'build', { status: 'waiting', result }), /success или failure/);
+  assert.throws(() => updateRunStep(dir, run.id, 'typo', { status: 'success', result }), /Шаг.*не найден/);
+  for (const invalid of [
+    { summary: 'Одна\nдве' }, { summary: 'Пусто', facts: 'строка' }, { summary: 'Я'.repeat(421) },
+    { summary: 'Путь', facts: [{ text: 'Текст', source: { path: '../отчёт.md' } }] },
+    { summary: 'Строка', facts: [{ text: 'Текст', source: { path: 'src/main.ts', line: 0 } }] },
+    { summary: 'Лишнее', log: 'сырой лог' },
+  ]) assert.throws(() => updateRunStep(dir, run.id, 'build', { status: 'success', result: invalid }));
+  assert.equal(readRun(file)?.steps.build?.status, 'queued');
+
+  const lock = runLockFile(dir, run.id);
+  writeFileSync(lock, '', { flag: 'wx' });
+  try {
+    assert.throws(() => updateRunStep(dir, run.id, 'build', { status: 'success', result }), /уже обновляется/);
+    assert.equal(readRun(file)?.steps.build?.status, 'queued');
+  } finally {
+    unlinkSync(lock);
+  }
+
+  updateRunStep(dir, run.id, 'build', { status: 'success', agent: 'dev', result });
+  assert.deepEqual(readRun(file)?.steps.build?.result, { ...result, openQuestions: [] });
+  updateRunStep(dir, run.id, 'build', { status: 'success', note: 'Уточнили заметку' });
+  assert.equal(readRun(file)?.steps.build?.result?.summary, 'Готово');
+  updateRunStep(dir, run.id, 'build', { status: 'success', agent: 'other' });
+  assert.equal(readRun(file)?.steps.build?.result, undefined);
+});
 
 test('новый запуск содержит все шаги в статусе queued', () => {
   const dir = createDir();

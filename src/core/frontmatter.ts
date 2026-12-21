@@ -1,14 +1,28 @@
+import type { ParsedDocument } from './types.js';
 import { parse as parseYaml } from 'yaml';
 
 import { isRecord } from '../shared/guards.js';
 
-export interface ParsedDocument {
-  frontmatter: Record<string, unknown>;
-  body: string;
-  error: string | null;
-}
-
 const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+export function stepSections(body: string): Map<string, string[]> {
+  const sections = new Map<string, string[]>();
+  let section: string[] | undefined;
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.trim();
+    const heading = /^##\s+(.+)$/.exec(line)?.[1];
+    if (heading) {
+      section = undefined;
+      if (!sections.has(heading)) {
+        section = [];
+        sections.set(heading, section);
+      }
+    } else if (line) {
+      section?.push(line);
+    }
+  }
+  return sections;
+}
 
 export function parseDocument(raw: string): ParsedDocument {
   const match = FRONTMATTER_PATTERN.exec(raw);

@@ -1,23 +1,20 @@
-import type { ProjectSnapshot, Run, StepStatus } from '../shared/types.js';
+import { isRunFinished, STEP_STATUSES } from '../shared/run-state.js';
+import type { ProjectSnapshot, Run } from '../shared/types.js';
 
-const TERMINAL_STATUSES: readonly StepStatus[] = ['success', 'failure', 'skipped', 'cancelled'];
-
-export const STATUS_OPTIONS: readonly StepStatus[] = [
-  'queued',
-  'in_progress',
-  'waiting',
-  'success',
-  'failure',
-  'skipped',
-  'cancelled',
-];
+export const STATUS_OPTIONS = STEP_STATUSES;
 
 export function latestRun(snapshot: ProjectSnapshot, pipelineId: string): Run | null {
   return snapshot.runs.find((run) => run.pipeline === pipelineId) ?? null;
 }
 
-export function isRunActive(run: Run): boolean {
-  const finished = Object.values(run.steps).every((step) => TERMINAL_STATUSES.includes(step.status));
+export function latestRunsByPipeline(runs: Run[]): Map<string, Run> {
+  const latest = new Map<string, Run>();
+  for (const run of runs) {
+    if (!latest.has(run.pipeline)) latest.set(run.pipeline, run);
+  }
+  return latest;
+}
 
-  return run.control !== 'cancelled' && !finished;
+export function isRunActive(run: Run): boolean {
+  return run.control !== 'cancelled' && Object.keys(run.steps).length > 0 && !isRunFinished(run);
 }

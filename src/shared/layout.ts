@@ -1,40 +1,4 @@
-export interface LayoutInput {
-  id: string;
-  needs: string[];
-  height: number;
-}
-
-export interface LayoutNode {
-  id: string;
-  layer: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  portY: number;
-}
-
-export interface LayoutEdge {
-  from: string;
-  to: string;
-  points: Array<[number, number]>;
-}
-
-export interface GraphLayout {
-  nodes: LayoutNode[];
-  edges: LayoutEdge[];
-  width: number;
-  height: number;
-}
-
-export interface LayoutOptions {
-  nodeWidth: number;
-  gapX: number;
-  gapY: number;
-  padding: number;
-  portOffset: number;
-}
-
+import type { LayoutInput, LayoutNode, LayoutEdge, GraphLayout, LayoutOptions } from './types.js';
 export const DEFAULT_LAYOUT_OPTIONS: LayoutOptions = {
   nodeWidth: 264,
   gapX: 72,
@@ -152,8 +116,7 @@ function buildLayers(
 
   for (const input of inputs) {
     const layer = computeLayer(input.id);
-
-    layers[layer] = [...(layers[layer] ?? []), input];
+    (layers[layer] ??= []).push(input);
   }
 
   // При циклах зависимостей в массиве слоёв остаются пропуски — уплотняем его.
@@ -161,10 +124,8 @@ function buildLayers(
 
   const position = new Map<string, number>();
 
-  const assignPositions = (): void => {
-    for (const layer of layers) {
-      layer.forEach((input, index) => position.set(input.id, index));
-    }
+  const assignPositions = (layer: LayoutInput[]): void => {
+    layer.forEach((input, index) => position.set(input.id, index));
   };
 
   const orderOf = (input: LayoutInput): number => declarationOrder.get(input.id) ?? 0;
@@ -181,7 +142,7 @@ function buildLayers(
     return total / predecessors.length;
   };
 
-  assignPositions();
+  layers.forEach(assignPositions);
 
   for (let sweep = 0; sweep < 4; sweep += 1) {
     for (let layerIndex = 1; layerIndex < layers.length; layerIndex += 1) {
@@ -191,11 +152,11 @@ function buildLayers(
         continue;
       }
 
-      layers[layerIndex] = [...layer].sort(
-        (a, b) => barycenter(a) - barycenter(b) || orderOf(a) - orderOf(b),
-      );
-
-      assignPositions();
+      const ranked = layer.map(input => ({ input, center: barycenter(input) }));
+      ranked.sort((a, b) => a.center - b.center || orderOf(a.input) - orderOf(b.input));
+      const sorted = ranked.map(item => item.input);
+      layers[layerIndex] = sorted;
+      assignPositions(sorted);
     }
   }
 

@@ -43,6 +43,7 @@ steps:
     name: Открытие PR
     agent: release
     needs: [integrate]
+    repo: erp/sep_erp_client
 ---
 
 <!-- TODO: укажи репозиторий библиотеки компонентов в шагах branch, implement, checks, review и publish. -->

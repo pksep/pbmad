@@ -1,12 +1,6 @@
+import type { ActivityKind, AgentActivity } from './types.js';
 import type { AgentProfile, Pipeline, PipelineStep, Run } from '../shared/types.js';
 import { hashOf } from './avatar.js';
-
-export type ActivityKind = 'rest' | 'work' | 'wait';
-
-export interface AgentActivity {
-  kind: ActivityKind;
-  text: string;
-}
 
 export const ACTIVITY_KIND_LABELS: Record<ActivityKind, string> = {
   work: 'Работает',
@@ -45,39 +39,26 @@ export function stepActivity(step: PipelineStep): string {
   return 'работает';
 }
 
-export function agentActivity(agent: AgentProfile, pipeline: Pipeline | null, run: Run | null): AgentActivity {
-  if (pipeline === null || run === null || run.control === 'cancelled') {
-    return { kind: 'rest', text: idleActivity(agent) };
-  }
+export function agentActivities(agents: AgentProfile[], pipeline: Pipeline | null, run: Run | null): Map<string, AgentActivity> {
+  const active = new Map<string, AgentActivity>();
+  const busy = new Set<string>();
+  if (pipeline && run && run.control !== 'cancelled') {
+    for (const step of pipeline.steps) {
+      const state = run.steps[step.id];
+      const agent = state?.agent ?? step.agent;
+      if (!state || agent === null) continue;
 
-  let busy: PipelineStep | null = null;
-  let waiting = false;
-
-  for (const step of pipeline.steps) {
-    const stepState = run.steps[step.id];
-
-    if (stepState === undefined || (stepState.agent ?? step.agent) !== agent.id) {
-      continue;
-    }
-
-    if (stepState.status === 'in_progress') {
-      busy = step;
-    } else if (stepState.status === 'waiting') {
-      waiting = true;
+      if (state.status === 'in_progress') {
+        busy.add(agent);
+        active.set(agent, run.control === 'paused' ? { kind: 'wait', text: 'на паузе' }
+          : { kind: 'work', text: stepActivity(step) });
+      } else if (state.status === 'waiting' && !busy.has(agent)) {
+        active.set(agent, { kind: 'wait', text: 'ждёт подтверждения' });
+      }
     }
   }
 
-  if (busy !== null) {
-    return run.control === 'paused'
-      ? { kind: 'wait', text: 'на паузе' }
-      : { kind: 'work', text: stepActivity(busy) };
-  }
-
-  if (waiting) {
-    return { kind: 'wait', text: 'ждёт подтверждения' };
-  }
-
-  return { kind: 'rest', text: idleActivity(agent) };
+  return new Map(agents.map(agent => [agent.id, active.get(agent.id) ?? { kind: 'rest', text: idleActivity(agent) }]));
 }
 
 function idleActivity(agent: AgentProfile): string {

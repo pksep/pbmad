@@ -1,6 +1,7 @@
-import { computeLayout, DEFAULT_LAYOUT_OPTIONS, type GraphLayout, type LayoutInput, type LayoutNode } from '../shared/layout.js';
-import type { AgentProfile, Pipeline, PipelineStep, Run, StepStatus } from '../shared/types.js';
-import { ACTIVITY_KIND_LABELS, type AgentActivity } from './activities.js';
+import type { AgentActivity, GraphCallbacks, GraphSize } from './types.js';
+import { computeLayout, DEFAULT_LAYOUT_OPTIONS } from '../shared/layout.js';
+import type { AgentProfile, GraphLayout, LayoutInput, LayoutNode, Pipeline, PipelineStep, Run, StepStatus } from '../shared/types.js';
+import { ACTIVITY_KIND_LABELS } from './activities.js';
 import { setAvatar } from './avatar.js';
 import { element, icon } from './dom.js';
 import { STATUS_LABELS } from './icons.js';
@@ -12,15 +13,6 @@ const AGENT_ROW_HEIGHT = 30;
 const ITEM_HEIGHT = 36;
 const CORNER_RADIUS = 10;
 const START_NODE_ID = '__start';
-
-export interface GraphCallbacks {
-  onSelectStep: (stepId: string | null) => void;
-}
-
-export interface GraphSize {
-  width: number;
-  height: number;
-}
 
 export function stepStatus(run: Run | null, stepId: string): StepStatus {
   return run?.steps[stepId]?.status ?? 'queued';
@@ -37,8 +29,10 @@ export function renderGraph(
   projectId: string | null,
 ): GraphSize {
   const inputs: LayoutInput[] = [{ id: START_NODE_ID, needs: [], height: TITLE_HEIGHT }];
+  const steps = new Map<string, PipelineStep>();
 
   for (const step of pipeline.steps) {
+    if (!steps.has(step.id)) steps.set(step.id, step);
     inputs.push({
       id: step.id,
       needs: step.needs.length > 0 ? step.needs : [START_NODE_ID],
@@ -61,7 +55,7 @@ export function renderGraph(
       continue;
     }
 
-    const step = pipeline.steps.find((item) => item.id === node.id);
+    const step = steps.get(node.id);
 
     if (step !== undefined) {
       canvas.append(createStepNode(node, step, agents, run, selectedStepId, callbacks, activities, projectId));

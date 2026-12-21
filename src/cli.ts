@@ -1,24 +1,29 @@
+import type { ParsedArgs, HubInfo } from './cli-types.js';
 import { spawn } from 'node:child_process';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
+import { cleanLocalRuns } from './core/retention.js';
+import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
+import { refreshStepContext, startRunWithContext } from './core/run-context.js';
 import {
-  STEP_STATUSES,
-  createRun,
-  isStepStatus,
   listRuns,
   readRun,
   runFile,
   setRunControl,
   updateRunStep,
 } from './core/runs.js';
-import { defaultStateFile, startServer, type ServerHandle } from './server/server.js';
-import { isRecord } from './shared/guards.js';
+import { defaultStateFile, startServer } from './server/server.js';
+import type { ServerHandle } from './server/types.js';
+import { STEP_STATUSES, isRunId, isStepStatus } from './shared/run-state.js';
+import { runTourAudit } from './core/tour-audit.js';
+import { isProjectInfo, isRecord } from './shared/guards.js';
 import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, RunControl, StepStatus } from './shared/types.js';
 
 const TEMPLATE_DIR = fileURLToPath(new URL('../templates/starter/', import.meta.url));
+const TOUR_TEMPLATE_DIR = fileURLToPath(new URL('../templates/erp-tour/', import.meta.url));
 const DEFAULT_PORT = 4173;
 const HUB_TIMEOUT_MS = 1500;
 const HUB_WAIT_ATTEMPTS = 50;
@@ -46,10 +51,22 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad check [--dir <path>]
       Проверить пайплайны, агентов и правила.
 
-  pbmad run start <pipeline> [--id <id>] [--dir <path>]
-      Начать запуск пайплайна.
+  pbmad clean [--dir <path>] [--dry-run]
+      Очистить старые локальные данные. --dry-run показывает кандидатов на удаление.
 
-  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--force]
+  pbmad tour init [--dir <path>] [--force]
+      Установить переносимый профиль туров ERP.
+
+  pbmad tour audit --client <path> [--dir <path>] [--id <id> | --resume <id>] [--out <path>] [--url <origin>]
+      Запустить аудит туров клиента SEP ERP и сохранить Markdown, JSON и метрики.
+
+  pbmad run start <pipeline> [--id <id>] [--dir <path>] [--repo <path>] [--client <path>] [--focus <components,...>] [--no-handoff]
+      Начать запуск пайплайна и собрать контекст для его шагов.
+
+  pbmad run context <run> <step> [--dir <path>]
+      Обновить и вывести контекст шага.
+
+  pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--result <json-file>] [--force]
       Обновить состояние шага. Статусы: ${STEP_STATUSES.join(', ')}.
       На паузе и после отмены обновления отклоняются; --force обходит это.
 
@@ -68,16 +85,6 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad serve [--port <n>] [--dir <path>]
       Запустить сервер в текущем терминале (без открытия браузера).
 `;
-
-interface ParsedArgs {
-  command: string[];
-  flags: Map<string, string | boolean>;
-}
-
-interface HubInfo {
-  pid: number;
-  port: number;
-}
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const command: string[] = [];
@@ -233,16 +240,6 @@ function spawnHub(port: number, root: string): void {
   child.on('error', () => undefined);
   child.unref();
   closeSync(log);
-}
-
-function isProjectInfo(value: unknown): value is ProjectInfo {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.root === 'string' &&
-    typeof value.dir === 'string'
-  );
 }
 
 async function registerRemote(port: number, root: string): Promise<ProjectInfo> {
@@ -401,6 +398,39 @@ function commandInit(flags: Map<string, string | boolean>): number {
   return 0;
 }
 
+async function commandTour(command: string | undefined, flags: Map<string, string | boolean>): Promise<number> {
+  if (command === 'init') {
+    const target = join(startDirectory(flags), CONFIG_DIR);
+    const result = { created: 0, skipped: 0 };
+    copyTree(TOUR_TEMPLATE_DIR, target, flags.get('force') === true, result);
+    for (const file of ['qa.md', 'flint.jpg']) {
+      copyTemplateFile(join(TEMPLATE_DIR, 'agents', file), join(target, 'agents', file), false, result);
+    }
+    console.log('Профиль туров ERP установлен в ' + target + '. Файлов: ' + result.created
+      + ', пропущено: ' + result.skipped + '.');
+    return 0;
+  }
+
+  if (command !== 'audit') throw new Error('Ожидается «pbmad tour init» или «pbmad tour audit»');
+
+  const client = flagText(flags, 'client');
+  if (!client) throw new Error('Укажите путь к клиенту ERP в --client');
+
+  const url = new URL(flagText(flags, 'url') ?? 'http://localhost:8080');
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
+    || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('В --url нужен адрес ERP без пути, параметров и учётных данных');
+  }
+  return runTourAudit({
+    client,
+    dir: requireProjectDir(flags),
+    id: flagText(flags, 'id') ?? undefined,
+    resume: flagText(flags, 'resume') ?? undefined,
+    output: flagText(flags, 'out') ?? undefined,
+    origin: url.origin
+  });
+}
+
 function writeProjectName(file: string, name: string): void {
   const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
 
@@ -462,6 +492,10 @@ function commandRun(command: string[], flags: Map<string, string | boolean>): nu
     return runStep(dir, command.slice(1), flags);
   }
 
+  if (action === 'context') {
+    return runContext(dir, command[1], command[2]);
+  }
+
   if (action === 'show') {
     return runShow(dir, command[1]);
   }
@@ -485,11 +519,17 @@ function runStart(dir: string, pipelineId: string | undefined, flags: Map<string
     throw new Error(`Пайплайн "${pipelineId ?? ''}" не найден. Доступные: ${snapshot.pipelines.map((item) => item.id).join(', ')}`);
   }
 
-  const run = createRun(dir, pipeline, flagText(flags, 'id') ?? undefined);
+  const { run, contexts } = startRunWithContext(snapshot, pipeline, flagText(flags, 'id') ?? undefined, {
+    repo: flagText(flags, 'repo') ?? undefined,
+    client: flagText(flags, 'client') ?? undefined,
+    focus: flagText(flags, 'focus')?.split(','),
+    handoff: flags.get('no-handoff') !== true,
+  });
 
   console.log(`Запуск создан: ${run.id}`);
   console.log(`Пайплайн: ${pipeline.name}`);
   console.log(`Шаги: ${pipeline.steps.map((step) => step.id).join(', ')}`);
+  for (const context of contexts) printContextPath(context);
 
   return 0;
 }
@@ -503,13 +543,54 @@ function runStep(dir: string, args: string[], flags: Map<string, string | boolea
 
   const run = updateRunStep(dir, runId, stepId, {
     status,
-    agent: flagText(flags, 'agent'),
+    agent: flagText(flags, 'agent') ?? undefined,
     note: flagText(flags, 'note') ?? undefined,
     matrix: parseMatrixFlag(flagText(flags, 'matrix')),
+    result: readStepResult(flags),
   }, { force: flags.get('force') === true });
 
   console.log(`${run.id} / ${stepId}: ${status}. Запуск: ${run.status}.`);
+  if (status === 'in_progress') {
+    const context = refreshStepContext(loadProject(dir), run, stepId);
+    if (context) printContextPath(context);
+  }
 
+  return 0;
+}
+
+function readStepResult(flags: Map<string, string | boolean>): unknown {
+  if (!flags.has('result')) return undefined;
+
+  const path = flagText(flags, 'result');
+  const file = path ? statSync(path, { throwIfNoEntry: false }) : undefined;
+  if (!path || !file?.isFile()) throw new Error('В --result укажите путь к существующему JSON-файлу');
+  if (file.size > MAX_STEP_RESULT_FILE_BYTES) throw new Error(`Файл --result превышает ${MAX_STEP_RESULT_FILE_BYTES} байт`);
+
+  const text = readFileSync(path, 'utf8');
+  if (Buffer.byteLength(text) > MAX_STEP_RESULT_FILE_BYTES) throw new Error(`Файл --result превышает ${MAX_STEP_RESULT_FILE_BYTES} байт`);
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, '')) as unknown;
+  } catch {
+    throw new Error('В --result нужен корректный JSON');
+  }
+}
+
+function printContextPath(context: NonNullable<ReturnType<typeof refreshStepContext>>): void {
+  console.log(`Контекст (верхняя оценка ${context.tokensUpperBound}/${context.maxTokens} токенов): ${context.path}`);
+}
+
+function runContext(dir: string, runId: string | undefined, stepId: string | undefined): number {
+  if (!isRunId(runId) || !stepId) {
+    throw new Error('Ожидается: pbmad run context <run> <step>');
+  }
+
+  const run = readRun(runFile(dir, runId));
+  if (!run) throw new Error(`Запуск "${runId}" не найден`);
+
+  const context = refreshStepContext(loadProject(dir), run, stepId);
+  if (!context) throw new Error(`У шага "${stepId}" нет профиля агента`);
+
+  process.stdout.write(context.text);
   return 0;
 }
 
@@ -545,6 +626,7 @@ function printRun(run: Run): void {
     const note = state.note.length > 0 ? ` — ${state.note}` : '';
 
     console.log(`  ${stepId}: ${state.status}${agent}${note}`);
+    if (state.result) console.log(`    Результат: ${state.result.summary}`);
   }
 }
 
@@ -598,15 +680,18 @@ function copyTree(
       continue;
     }
 
-    if (existsSync(to) && !force) {
-      result.skipped += 1;
-
-      continue;
-    }
-
-    cpSync(from, to);
-    result.created += 1;
+    copyTemplateFile(from, to, force, result);
   }
+}
+
+function copyTemplateFile(from: string, to: string, force: boolean, result: { created: number; skipped: number }): void {
+  if (existsSync(to) && !force) {
+    result.skipped += 1;
+    return;
+  }
+
+  cpSync(from, to);
+  result.created += 1;
 }
 
 function openBrowser(url: string): void {
@@ -639,6 +724,15 @@ async function main(): Promise<number> {
       return commandList(flags);
     case 'check':
       return commandCheck(flags);
+    case 'clean': {
+      const dryRun = flags.get('dry-run') === true;
+      const result = cleanLocalRuns(requireProjectDir(flags), dryRun);
+      if (dryRun) for (const file of result.files) console.log(file);
+      console.log(`${dryRun ? 'К удалению' : 'Удалено'}: ${result.files.length} файлов, ${result.bytes} байт.`);
+      return 0;
+    }
+    case 'tour':
+      return commandTour(command[1], flags);
     case 'run':
       return commandRun(command.slice(1), flags);
     case 'help':
