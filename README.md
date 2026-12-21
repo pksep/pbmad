@@ -13,10 +13,18 @@
 
 ## Быстрый старт
 
-Нужны Node.js 20+ и pnpm.
+Для установки и запуска нужен Bun 1.3.14 или новее. Склонируйте репозиторий и зарегистрируйте команду `pbmad` из этой рабочей копии.
 
 ```powershell
-pnpm add -g github:pksep/pbmad    # установка
+git clone https://github.com/pksep/pbmad.git
+cd pbmad
+bun install --frozen-lockfile
+bun link
+```
+
+Для вызова `pbmad` из других каталогов добавьте папку команд Bun в `PATH` (в Windows по умолчанию `%USERPROFILE%\.bun\bin`). В PowerShell путь к команде покажет `Get-Command pbmad`. Если старая команда ссылается на эту рабочую копию и вызывает Node.js, она автоматически передаст запуск Bun.
+
+```powershell
 cd путь/к/проекту
 pbmad init                         # создать .pbmad со стартовым набором
 pbmad view                         # открыть интерфейс в браузере
@@ -26,7 +34,7 @@ pbmad view                         # открыть интерфейс в бра
 
 ## Аудит туров SEP ERP
 
-Установите профиль в каталог, где будут храниться запуски. Каталог клиента ERP передаётся отдельно. На компьютере нужны Node.js 20.1+ и установленные зависимости выбранной версии клиента, включая Vue Router, компилятор Vue и TypeScript.
+Установите профиль в каталог, где будут храниться запуски. Каталог клиента ERP передаётся отдельно. Для аудита нужны Bun и установленные зависимости выбранной версии клиента, включая Vue Router, компилятор Vue и TypeScript.
 
 ~~~powershell
 pbmad tour init --dir "./audit-project"
@@ -34,7 +42,7 @@ pbmad tour audit --dir "./audit-project" --client "./sep_erp_client"
 pbmad run show --dir "./audit-project"
 ~~~
 
-Для другого адреса ERP передайте --url, для другого каталога отчётов — --out. Профиль входит в npm-архив PBMAD. Из собранного checkout создайте его командой **npm pack --ignore-scripts** после **pnpm build**. На другом компьютере распакуйте архив через **tar -xzf pbmad-0.1.0.tgz**. Запускайте **node ./package/dist/cli.js** вместо **pbmad** в командах выше. Готовая сборка содержит зависимости PBMAD, поэтому для её запуска достаточно Node.js и зависимостей клиента ERP.
+Адрес ERP задаётся через `--url`, каталог отчётов через `--out`. Для переноса PBMAD вместе с профилем выполните `bun pm pack` в корне установленного проекта. На другом компьютере распакуйте архив командой `tar -xzf pbmad-0.1.0.tgz` и используйте `bun ./package/dist/cli.js` вместо `pbmad`. Зависимости PBMAD уже входят в сборку.
 
 Пакет содержит скилл erp-tour, правила, пайплайн и снимок контекста ERP. Агент Билли Бонс (`docs`) пишет документацию, проверяет и обновляет туры. Команда аудита читает выбранный checkout ERP, поэтому используйте доверенные исходники. Vue Router проверяет адреса в памяти, а зависимости клиента используются для разбора шаблонов и вычисления экспортов туров. Модель для этого запуска не требуется.
 
@@ -121,7 +129,7 @@ pbmad run step page-change plan success --summary "Меняем оформлен
 `run verify` выполняет явно указанную команду из каталога шага. PBMAD проверяет зависимости, отмечает начало, записывает исход по коду выхода и сохраняет stdout и stderr в `.pbmad/contexts/run-<id>/`. В терминал попадают статус, длительность и путь к логу. Передайте программе её аргументы после `--`. Команда должна возвращать ненулевой код при провале проверки.
 
 ```powershell
-pbmad run verify visual-fix checks -- node scripts/check-form.cjs
+pbmad run verify visual-fix checks -- bun scripts/check-form.cjs
 pbmad run verify backend-change checks --check unit -- bun run test:unit
 ```
 
@@ -326,10 +334,11 @@ context:
 ## Разработка
 
 ```powershell
-pnpm install     # зависимости и сборка
-pnpm build       # dist/cli.js и dist/public/
-pnpm test        # тесты: frontmatter, проект, раскладка, запуски, сервер
-pnpm typecheck   # tsc --noEmit
+bun install --frozen-lockfile   # установить зависимости и собрать проект
+bun run build                   # обновить dist/cli.js и dist/public/ после изменений
+bun test                        # запустить все тесты
+bun run typecheck               # проверить типы
+bun run pbmad help              # запустить локальную сборку без bun link
 ```
 
-Сервер и ядро — TypeScript без фреймворка (`src/core`, `src/server`, `src/cli.ts`). Клиент — TypeScript без фреймворка (`src/client`), собирается esbuild. Зависимости: `yaml`, `marked` и шрифты IBM Plex из `@fontsource` (подключаются локально, без сети).
+Сервер, ядро и клиент написаны на TypeScript. `Bun.build` собирает команду `pbmad` для Bun и интерфейс для браузера. Шрифты IBM Plex из `@fontsource` подключаются локально.

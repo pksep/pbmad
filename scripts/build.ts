@@ -1,10 +1,7 @@
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { build } from 'esbuild';
-
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const root = join(import.meta.dir, '..');
 const outDir = join(root, 'dist');
 const publicDir = join(outDir, 'public');
 
@@ -15,25 +12,24 @@ const FONT_SOURCES = [
 
 mkdirSync(publicDir, { recursive: true });
 
-await build({
-  entryPoints: [join(root, 'src/cli.ts')],
-  outfile: join(outDir, 'cli.js'),
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node20',
-  sourcemap: true,
-  banner: { js: "#!/usr/bin/env node\nimport { createRequire as createPbmadRequire } from 'node:module';\nconst require = createPbmadRequire(import.meta.url);" },
+await Bun.build({
+  entrypoints: [join(root, 'src/entry.ts')],
+  outdir: outDir,
+  naming: 'cli.js',
+  target: 'bun',
+  sourcemap: 'linked',
 });
 
-await build({
-  entryPoints: [join(root, 'src/client/main.ts')],
-  outfile: join(publicDir, 'app.js'),
-  bundle: true,
-  platform: 'browser',
-  format: 'esm',
-  target: 'es2022',
-  sourcemap: true,
+if (process.platform !== 'win32') {
+  chmodSync(join(outDir, 'cli.js'), 0o755);
+}
+
+await Bun.build({
+  entrypoints: [join(root, 'src/client/main.ts')],
+  outdir: publicDir,
+  naming: 'app.js',
+  target: 'browser',
+  sourcemap: 'linked',
 });
 
 copyFonts();
@@ -42,7 +38,7 @@ cpSync(join(root, 'src/client/styles.css'), join(publicDir, 'styles.css'));
 
 console.log('Сборка завершена: dist/cli.js, dist/public/');
 
-function copyFonts() {
+function copyFonts(): void {
   const fontsDir = join(publicDir, 'fonts');
 
   mkdirSync(fontsDir, { recursive: true });
@@ -54,7 +50,7 @@ function copyFonts() {
       '',
     );
 
-    return css.replace(/url\(\.\/files\/([^)]+\.woff2)\)/g, (_match, file) => {
+    return css.replace(/url\(\.\/files\/([^)]+\.woff2)\)/g, (_match, file: string) => {
       cpSync(join(packageDir, 'files', file), join(fontsDir, file));
 
       return `url(/assets/fonts/${file})`;

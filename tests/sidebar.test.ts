@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 
 import { sidebarPipelines } from '../src/client/selectors.js';
 import type { ProjectSnapshot, Run, RunControl, StepStatus } from '../src/shared/types.js';

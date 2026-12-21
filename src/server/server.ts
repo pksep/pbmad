@@ -164,7 +164,6 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       }
 
       persist(false);
-      server.closeAllConnections();
       server.close((error) => {
         resolveClosed();
 
@@ -174,6 +173,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           rejectClose(error);
         }
       });
+      server.closeAllConnections();
     });
 
     return closePromise;

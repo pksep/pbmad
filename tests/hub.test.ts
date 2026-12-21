@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 
 import { startServer } from '../src/server/server.js';
 import { askRunQuestions, readRun, runFile, updateRunStep } from '../src/core/runs.js';
@@ -225,12 +225,24 @@ test('API сохраняет результат и применяет перек
   }
 });
 
-test('остановка через эндпоинт закрывает сервер', async () => {
+test('остановка сервера завершает открытый поток обновлений и допускает повторное закрытие', async () => {
   const handle = await startServer({ port: 0, stateFile: null });
 
-  await fetch(`${handle.url}api/hub/shutdown`, { method: 'POST' });
-  await handle.closed;
-  await handle.close();
+  try {
+    const stream = await fetch(`${handle.url}api/events`, { signal: AbortSignal.timeout(4000) });
+    const reader = stream.body?.getReader();
+
+    assert.ok(reader);
+    assert.equal((await reader.read()).done, false);
+
+    const shutdown = await call(`${handle.url}api/hub/shutdown`, { method: 'POST' });
+
+    assert.equal(shutdown.status, 202);
+    await handle.closed;
+    assert.equal((await reader.read()).done, true);
+  } finally {
+    await handle.close();
+  }
 });
 
 test('создание и удаление правил и пайплайнов', async () => {
