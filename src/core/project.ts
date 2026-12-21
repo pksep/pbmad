@@ -16,6 +16,7 @@ import type {
   ProjectContextSection,
   ProjectSnapshot,
   RuleDoc,
+  Run,
 } from '../shared/types.js';
 
 export const CONFIG_DIR = '.pbmad';
@@ -23,6 +24,7 @@ export const DEFAULT_CONTEXT_TOKENS = 2000;
 
 const MODEL_TIERS: readonly ModelTier[] = ['strong', 'balanced', 'cheap'];
 const PROJECT_CONTEXT_SECTIONS = new Set<ProjectContextSection>(['sources', 'package', 'checks', 'docs', 'git']);
+const LEGACY_TOUR_AGENT = 'erp-tour-auditor';
 
 export function findProjectDir(startDir: string): string | null {
   let current = resolve(startDir);
@@ -44,12 +46,14 @@ export function findProjectDir(startDir: string): string | null {
   }
 }
 
-export function loadProject(dir: string): ProjectSnapshot {
+export function loadProject(dir: string, includeRuns = true): ProjectSnapshot {
   const problems: Problem[] = [];
   const project = readProjectFile(dir, problems);
   const rules = loadRules(dir);
   const agents = loadAgents(dir, problems);
-  const pipelines = loadPipelines(dir, agents, rules, problems);
+  const replacement = resolveAgentId(agents, LEGACY_TOUR_AGENT);
+  const pipelines = loadPipelines(dir, agents, rules, problems, replacement);
+  const runs = includeRuns ? listRuns(dir) : [];
 
   return {
     name: project.name,
@@ -59,9 +63,21 @@ export function loadProject(dir: string): ProjectSnapshot {
     rules,
     agents,
     pipelines,
-    runs: listRuns(dir),
+    runs: replacement === LEGACY_TOUR_AGENT ? runs : runs.map(run => resolveRunAgents(run, replacement)),
     problems,
   };
+}
+
+export function resolveAgentId(agents: AgentProfile[], id: string | null): string | null {
+  if (id !== LEGACY_TOUR_AGENT || agents.some(agent => agent.id === id)) return id;
+  return agents.some(agent => agent.id === 'docs' && agent.skills.includes('erp-tour')) ? 'docs' : id;
+}
+
+function resolveRunAgents(run: Run, replacement: string | null): Run {
+  for (const step of Object.values(run.steps)) {
+    if (step.agent === LEGACY_TOUR_AGENT) step.agent = replacement;
+  }
+  return run;
 }
 
 export function toRelativePath(dir: string, file: string): string {
@@ -184,6 +200,7 @@ function loadPipelines(
   agents: AgentProfile[],
   rules: RuleDoc[],
   problems: Problem[],
+  tourAgent: string | null,
 ): Pipeline[] {
   const agentIds = new Set(agents.map((agent) => agent.id));
   const ruleIds = new Set(rules.map((rule) => rule.id));
@@ -217,6 +234,9 @@ function loadPipelines(
       file: relativePath,
     };
 
+    for (const step of pipeline.steps) {
+      if (step.agent === LEGACY_TOUR_AGENT) step.agent = tourAgent;
+    }
     validatePipeline(pipeline, document.body, agentIds, ruleIds, problems);
     pipelines.push(pipeline);
   }

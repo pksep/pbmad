@@ -42,8 +42,8 @@ export interface ContextOptions {
   repo?: string;
   focus?: string[];
   artifactRoot?: string;
-  revision?: string | null;
   handoff?: boolean;
+  eagerContexts?: boolean;
 }
 
 export interface ContextDocuments {
@@ -71,6 +71,7 @@ export interface ContextRenderOptions {
   documents: ContextDocuments;
   findings: ContextFindings;
   project?: ProjectFacts;
+  concise?: boolean;
 }
 
 export interface ProjectFacts {
@@ -108,6 +109,15 @@ export interface StepPatch {
 
 export interface StepOptions {
   force?: boolean;
+  validate?: (run: Run) => void;
+}
+
+export interface VerifyOptions {
+  dir: string;
+  runId: string;
+  stepId: string;
+  command: [string, ...string[]];
+  check?: string;
 }
 
 export interface TourAuditOptions {

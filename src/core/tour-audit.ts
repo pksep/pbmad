@@ -59,13 +59,14 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   const output = resolve(options.output ?? join(options.dir, 'artifacts'));
   const manifest = { client, revision: cleanCheckoutRevision(client), schemaVersion: 1 };
   const run = options.resume ? readRun(runFile(options.dir, options.resume))
-    : startRunWithContext(snapshot, pipeline, options.id, { client, artifactRoot: output, revision: manifest.revision }).run;
+    : startRunWithContext(snapshot, pipeline, options.id, { client, artifactRoot: output }).run;
   if (!run || run.pipeline !== TOUR_PIPELINE) throw new Error('Запуск аудита туров не найден');
   if (run.control !== 'active' || run.status === 'success') {
     throw new Error('Продолжение доступно для незавершённого активного аудита');
   }
   const runId = run.id;
   const initialSteps = run.steps;
+  const agentsByStep = new Map(pipeline.steps.map(step => [step.id, step.agent]));
 
   const directory = join(output, runId);
   let saved: typeof manifest | undefined;
@@ -90,7 +91,7 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   function begin(id: string): void {
     step = id;
     phaseStarted = performance.now();
-    updateRunStep(options.dir, runId, step, { status: 'in_progress', agent: 'erp-tour-auditor' });
+    updateRunStep(options.dir, runId, step, { status: 'in_progress', agent: agentsByStep.get(step) });
   }
 
   function finish(note: string, matrix?: Record<string, StepStatus>, status: StepStatus = 'success'): void {

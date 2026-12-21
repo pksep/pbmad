@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -127,19 +127,23 @@ test('проекты восстанавливаются из файла сост
   }
 });
 
-test('веб-запуск собирает контекст и обновляет его при активации шага', async () => {
+test('веб-запуск собирает контекст при активации шага или по явному запросу на старте', async () => {
   const root = createProject('context');
   const handle = await startServer({ port: 0, stateFile: null });
 
   try {
     const project = handle.register(root).id;
-    const post = (name: string, body: Record<string, string>) => call(`${handle.url}api/runs/${name}`, {
+    const post = (name: string, body: Record<string, unknown>) => call(`${handle.url}api/runs/${name}`, {
       method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ project, ...body }),
     });
     const started = await post('start', { pipeline: 'demo', id: 'check' });
     assert.equal(started.status, 201);
     const path = join(root, '.pbmad', 'contexts', 'run-check', 'step-build.md');
-    assert.match(readFileSync(path, 'utf8'), /Собери\./);
+    assert.equal(existsSync(path), false);
+
+    assert.equal((await post('start', { pipeline: 'demo', id: 'preview', eagerContexts: true })).status, 201);
+    const preview = join(root, '.pbmad', 'contexts', 'run-preview', 'step-build.md');
+    assert.match(readFileSync(preview, 'utf8'), /Собери\./);
 
     writeFileSync(join(root, '.pbmad', 'agents', 'dev.md'), '---\nid: dev\n---\nПроверь сборку.\n', 'utf8');
     const active = await post('step', { runId: 'check', step: 'build', status: 'in_progress' });

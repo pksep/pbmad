@@ -22,7 +22,7 @@ steps:
   - id: measure
     name: Замеры после
     agent: qa
-    needs: [implement]
+    needs: [audit, implement]
   - id: review
     name: Ревью
     agent: reviewer

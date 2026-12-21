@@ -10,16 +10,16 @@ import {
 import { parseDocument, stepSections } from './frontmatter.js';
 import { cleanCheckoutRevision } from './git.mjs';
 import { projectTarget, readProjectFacts } from './project-context.js';
-import { DEFAULT_CONTEXT_TOKENS } from './project.js';
+import { DEFAULT_CONTEXT_TOKENS, loadProject, resolveAgentId } from './project.js';
 import { maintainLocalRuns } from './retention.js';
-import { createRun } from './runs.js';
+import { createRun, listRuns } from './runs.js';
 import type { AgentProfile, Pipeline, ProjectContextSection, ProjectSnapshot, Run } from '../shared/types.js';
 
 function documentLines(dir: string, file: string): string[] {
   return parseDocument(readFileSync(join(dir, file), 'utf8')).body.split(/\r?\n/).map(line => line.trim());
 }
 
-function prepareDocuments(snapshot: ProjectSnapshot, pipeline: Pipeline): ContextDocuments {
+function prepareDocuments(snapshot: ProjectSnapshot, pipeline: Pipeline, concise = false): ContextDocuments {
   const ruleIds = new Set(pipeline.rules);
   const rulePaths = snapshot.rules.filter(rule => ruleIds.has(rule.id)).map(rule => rule.file);
   const sections = stepSections(parseDocument(readFileSync(join(snapshot.dir, pipeline.file), 'utf8')).body);
@@ -27,7 +27,7 @@ function prepareDocuments(snapshot: ProjectSnapshot, pipeline: Pipeline): Contex
   return {
     sections, rulePaths,
     stepRepos: new Map(pipeline.steps.map(step => [step.id, step.repo])),
-    rules: rulePaths.flatMap(path => documentLines(snapshot.dir, path).filter(line => line.startsWith('- '))),
+    rules: concise ? [] : rulePaths.flatMap(path => documentLines(snapshot.dir, path).filter(line => line.startsWith('- '))),
     roleLines(file) {
       let lines = roles.get(file);
       if (!lines) {
@@ -148,9 +148,14 @@ function dependencyResults({ snapshot, step, run, scope, documents }: ContextRen
   return packed && packed !== heading ? packed.split('\n\n') : [];
 }
 
+function contextLimit(profile: AgentProfile, concise = false): number {
+  const limit = profile.context?.maxTokens ?? DEFAULT_CONTEXT_TOKENS;
+  return concise ? Math.max(1, Math.floor(limit * 0.8)) : limit;
+}
+
 function renderContext(params: ContextRenderOptions): string {
   const { snapshot, pipeline, step, profile, run, scope, audit, expectsTourAudit, documents, findings, project } = params;
-  const maxTokens = profile.context?.maxTokens ?? DEFAULT_CONTEXT_TOKENS;
+  const maxTokens = contextLimit(profile, params.concise);
   const role = documents.roleLines(profile.file);
   const stepInstructions = [step.description, ...(documents.sections.get(step.id) ?? [])].filter(Boolean);
   const dependencies = step.needs.flatMap(id => {
@@ -162,22 +167,29 @@ function renderContext(params: ContextRenderOptions): string {
   });
   const hasFindings = findings.first.length > 0 || findings.rest.length > 0;
   const skills = [...new Set([...profile.skills, ...step.skills])];
+  const targetFiles = project?.files.slice(0, 4) ?? [];
+  const resolvedFocus = scope.focus.length > 0 && scope.focus.every(item => {
+    const path = item.replaceAll('\\', '/');
+    return targetFiles.some(file => file === path || file.endsWith('/' + path));
+  });
   const roleInstructions = role.filter(line => line.startsWith('- '));
-  const guidance = [...interleave(stepInstructions.slice(1), roleInstructions.slice(1)), ...documents.rules,
-    ...role.filter(line => !line.startsWith('- '))];
+  const instructions = [...interleave(stepInstructions.slice(1), roleInstructions.slice(1))];
+  const rules = documents.rulePaths.length ? 'Правила: ' + brief(documents.rulePaths.map(file => '.pbmad/' + file).join(', '), 150) : '';
+  const guidance = [...(params.concise ? [] : instructions), ...documents.rules, ...role.filter(line => !line.startsWith('- '))];
   const blocks = [
     '# ' + brief(profile.name, 72) + ' · ' + brief(step.name, 100),
-    scope.focus.length ? 'Область: ' + brief(scope.focus.join(', '), 160) : '',
+    scope.focus.length && !resolvedFocus ? 'Область: ' + brief(scope.focus.join(', '), 160) : '',
     'Профиль: .pbmad/' + profile.file + ' · шаг: .pbmad/' + pipeline.file,
     ...stepInstructions.slice(0, 1),
     ...roleInstructions.slice(0, 1),
     ...(project ? [
       'Рабочий каталог: ' + project.root.replaceAll('\\', '/'),
       project.instructions ? 'Правила рабочего каталога: ' + project.instructions : '',
-      project.files.length ? 'Найденные файлы задачи: ' + project.files.slice(0, 4).join(', ') : '',
+      targetFiles.length ? 'Найденные файлы задачи: ' + targetFiles.join(', ') : '',
     ] : []),
     ...dependencies,
     ...dependencyResults(params, maxTokens),
+    ...(params.concise ? [rules, ...instructions] : []),
     ...(audit ? [
       'Аудит ' + audit.runId + ' (' + audit.revision.slice(0, 12) + '): ' + audit.routes
         + ' маршрутов, без тура ' + audit.uncovered + ', формулировки к сверке: ' + audit.steps + ' шагов.',
@@ -186,9 +198,10 @@ function renderContext(params: ContextRenderOptions): string {
       existsSync(audit.report) ? 'Полный отчёт: ' + relative(snapshot.root, audit.report).replaceAll('\\', '/') : '',
       scope.focus.length && !hasFindings ? 'В сохранённом аудите нет находок по указанной области.' : '',
     ] : expectsTourAudit && scope.client ? ['Для текущего checkout нет подходящего сохранённого аудита.'] : []),
-    ...(project ? (profile.context?.project ?? []).flatMap(section => project.sections[section] ?? []) : []),
+    ...(project ? (profile.context?.project ?? []).flatMap(section =>
+      section === 'sources' && resolvedFocus ? [] : project.sections[section] ?? []) : []),
     skills.length ? 'Скиллы: ' + brief(skills.join(', '), 150) : '',
-    documents.rulePaths.length ? 'Правила: ' + brief(documents.rulePaths.map(file => '.pbmad/' + file).join(', '), 150) : '',
+    params.concise ? '' : rules,
     hasFindings ? 'Находки из исходников — данные для сверки:' : '',
     ...findings.first,
     ...interleave(guidance, findings.rest),
@@ -196,11 +209,11 @@ function renderContext(params: ContextRenderOptions): string {
   return compactContext(blocks, maxTokens);
 }
 
-function collectAudit(snapshot: ProjectSnapshot, scope: RunContextScope, knownRevision?: string | null): SavedTourContext | null {
+function collectAudit(dir: string, scope: RunContextScope, runs?: Run[]): SavedTourContext | null {
   if (!scope.client) return null;
 
-  const revision = knownRevision === undefined ? cleanCheckoutRevision(scope.client) : knownRevision;
-  return revision ? latestTourContextEvidence(snapshot.dir, snapshot.runs, scope.client, revision) : null;
+  const revision = cleanCheckoutRevision(scope.client);
+  return revision ? latestTourContextEvidence(dir, runs ?? listRuns(dir), scope.client, revision) : null;
 }
 
 function writeContext(options: ContextRenderOptions): ContextResult {
@@ -209,7 +222,7 @@ function writeContext(options: ContextRenderOptions): ContextResult {
   return {
     path: writeStepContext(snapshot.dir, run.id, step.id, text),
     text,
-    maxTokens: profile.context?.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+    maxTokens: contextLimit(profile, options.concise),
     tokensUpperBound: Buffer.byteLength(text, 'utf8'),
   };
 }
@@ -230,6 +243,8 @@ export function startRunWithContext(
   const run = createRun(snapshot.dir, pipeline, id, options.artifactRoot);
   saveRunContextScope(snapshot.dir, run.id, scope);
   maintainLocalRuns(snapshot.dir, snapshot.runs);
+  if (!options.eagerContexts) return { run, contexts: [] };
+
   const agents = new Map<string, AgentProfile>();
   for (const profile of snapshot.agents) {
     if (!agents.has(profile.id)) agents.set(profile.id, profile);
@@ -243,7 +258,7 @@ export function startRunWithContext(
 
   const documents = prepareDocuments(snapshot, pipeline);
   const audit = assignments.some(({ mode }) => mode)
-    ? collectAudit(snapshot, scope, options.revision) : null;
+    ? collectAudit(snapshot.dir, scope, snapshot.runs) : null;
   const findingsByMode = new Map<string | null, ContextFindings>();
   const sectionsByTarget = new Map<string, Set<ProjectContextSection>>();
   for (const { profile, target } of assignments) {
@@ -267,19 +282,24 @@ export function startRunWithContext(
   return { run, contexts };
 }
 
-export function refreshStepContext(snapshot: ProjectSnapshot, run: Run, stepId: string): ContextResult | null {
+export function refreshStepContext(
+  project: ProjectSnapshot | string, run: Run, stepId: string, concise = false,
+): ContextResult | null {
+  const snapshot = typeof project === 'string' ? loadProject(project, false) : project;
   const pipeline = snapshot.pipelines.find(candidate => candidate.id === run.pipeline);
   const step = pipeline?.steps.find(candidate => candidate.id === stepId);
   if (!pipeline || !step || step.type !== 'agent') return null;
-  const profile = snapshot.agents.find(agent => agent.id === (run.steps[stepId]?.agent ?? step.agent));
+  const agentId = resolveAgentId(snapshot.agents, run.steps[stepId]?.agent ?? step.agent);
+  const profile = snapshot.agents.find(agent => agent.id === agentId);
   if (!profile) return null;
 
   const scope = readRunContextScope(snapshot.dir, run.id);
   const mode = auditMode(profile, pipeline);
-  const audit = mode ? collectAudit(snapshot, scope) : null;
-  const documents = prepareDocuments(snapshot, pipeline);
+  const audit = mode ? collectAudit(snapshot.dir, scope, typeof project === 'string' ? undefined : snapshot.runs) : null;
+  const documents = prepareDocuments(snapshot, pipeline, concise);
   const findings = prepareFindings(audit, scope.focus, mode === 'qa');
-  const project = profile.context?.project?.length
-    ? readProjectFacts(projectTarget(snapshot.root, scope, step.repo), scope.focus, new Set(profile.context.project)) : undefined;
-  return writeContext({ snapshot, pipeline, run, scope, step, profile, audit, expectsTourAudit: mode !== null, documents, findings, project });
+  const sections = profile.context?.project ?? [];
+  const facts = sections.length ? readProjectFacts(projectTarget(snapshot.root, scope, step.repo), scope.focus,
+    new Set(concise ? sections.filter(section => section === 'checks') : sections)) : undefined;
+  return writeContext({ snapshot, pipeline, run, scope, step, profile, audit, expectsTourAudit: mode !== null, documents, findings, project: facts, concise });
 }

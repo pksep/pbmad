@@ -182,6 +182,7 @@ export function updateRunStep(
       if (run.control === 'cancelled') throw new Error(`Запуск "${runId}" отменён`);
       if (run.control === 'paused') throw new Error(`Запуск "${runId}" на паузе. Снимите паузу или используйте --force`);
     }
+    options.validate?.(run);
 
     const previous = Object.hasOwn(run.steps, stepId) ? run.steps[stepId] : undefined;
     if (supplied && !previous) throw new Error(`Шаг "${stepId}" не найден в запуске`);

@@ -44,9 +44,9 @@ PBMAD хранит в проекте правила, агентов и пайп�
 ```
 pbmad view
 pbmad run start <pipeline>
-pbmad run step <run> <step> in_progress --agent <id>
-pbmad run step <run> <step> success --note "что сделано"
-pbmad run step <run> <step> failure --note "что сломалось"
+pbmad run step <run> <step> in_progress --context
+pbmad run step <run> <step> success --summary "что сделано"
+pbmad run step <run> <step> failure --summary "что сломалось"
 pbmad run step <run> <step> waiting
 pbmad run pause <run>
 pbmad run resume <run>
@@ -92,7 +92,7 @@ pbmad run show
 | Тестировщик | Капитан Флинт (попугай) | `flint.jpg` |
 | Ревьюер | Капитан Смоллетт | `smollett.jpg` |
 | Релиз-менеджер | Джон Сильвер | `silver.jpg` |
-| Технический писатель | Билли Бонс | `bones.jpg` |
+| Технический писатель и автор туров ERP | Билли Бонс | `bones.jpg` |
 
 Портрет задаётся полем `avatar` в файле агента: имя файла картинки из `agents/` или ключ встроенного портрета. Если поля нет, рисуется случайный персонаж по `id`.
 
