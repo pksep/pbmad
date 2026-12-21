@@ -79,6 +79,17 @@ pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client/pack
 
 Профили с `context.project` и `context.tourAudit` добавляют находки аудита туров на шагах пайплайна с правилом `erp-tour`.
 
+### Бэкенд SEP ERP
+
+`pbmad init` устанавливает профиль Израэля Хэндса (`backend-dev`), правила `.pbmad/rules/erp-backend.md` и пайплайн `erp-backend-change`. В существующем проекте запустите `pbmad init` для добавления отсутствующих шаблонов.
+
+~~~powershell
+pbmad run start erp-backend-change --repo ./sep_erp_server --focus excel-export.service.ts --id backend-change
+pbmad run context backend-change implement
+~~~
+
+Передайте `--repo` с фактическим путём к серверу. Пайплайн ведёт анализ и план, реализацию, QA, независимое ревью и подтверждение перед PR. Контекст разработчика содержит карту NestJS-модулей и проверок из текущей рабочей копии. Встроенные правила собирают ссылки на общие контракты, Sequelize, Redis, BullMQ и документацию. Источники и обязательные требования сверяются по `AGENTS.md` и `rules/REVIEW.md` сервера.
+
 ### Передача результата шага
 
 После завершения работы агент может записать структурированный результат вместе со статусом `success` или `failure`. Укажите вывод, подтверждённые факты со ссылками на исходники и открытые вопросы. Матрица проверок по-прежнему передаётся через `--matrix`.

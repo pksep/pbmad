@@ -12,6 +12,10 @@ const SOURCE_PATHS = [
   'src/views', 'src/components', 'src/stores', 'src/api', 'src/services',
   'src/client', 'src/core', 'src/server', 'packages', 'src',
 ];
+const NEST_SOURCE_PATHS = [
+  'src/main.ts', 'src/app.module.ts', 'src/modules', 'src/worker-app.module.ts',
+  'src/configs', 'packages/zod-shared', 'migrations', 'src/utils',
+];
 const DOC_PATHS = ['README.md', 'docs', 'CHANGELOG.md', 'doc', '.github/pull_request_template.md', '.github/workflows'];
 const LOCKFILES = { bun: ['bun.lock', 'bun.lockb'], pnpm: ['pnpm-lock.yaml'], yarn: ['yarn.lock'], npm: ['package-lock.json'] };
 
@@ -75,8 +79,10 @@ export function readProjectFacts(root: string, focus: string[], sections: Readon
   const data = sections.has('package') || sections.has('checks') || sections.has('docs') ? readJson(join(root, 'package.json')) : null;
   const manifest = isRecord(data) ? data : null;
   const scripts = manifest && isRecord(manifest.scripts) ? manifest.scripts : {};
+  const isNestProject = existsSync(join(root, 'src/app.module.ts'));
   if (sections.has('sources')) {
-    const existing = SOURCE_PATHS.filter(path => existsSync(join(root, path)));
+    const candidates = isNestProject ? [...NEST_SOURCE_PATHS, ...SOURCE_PATHS] : SOURCE_PATHS;
+    const existing = [...new Set(candidates)].filter(path => existsSync(join(root, path)));
     if (existing.length) facts.sections.sources = ['Исходники: ' + existing.slice(0, 8).join(', ')];
   }
   if (sections.has('docs')) {
@@ -105,13 +111,15 @@ export function readProjectFacts(root: string, focus: string[], sections: Readon
       ...(exports.length ? ['Публичные импорты: ' + exports.join(', ')] : [])];
     }
     if (sections.has('checks')) {
-      const names = Object.keys(scripts).filter(name => /^(?:build|check|lint|test|typecheck)(?::[\w:-]+)?$/.test(name)).slice(0, 10);
+      const discovered = Object.keys(scripts).filter(name => /^(?:build|check|lint|test|typecheck)(?::[\w:-]+)?$/.test(name));
+      const preferred = isNestProject ? ['test:unit', 'test:typing', 'lint', 'build', 'test:all', 'test:e2e'] : [];
+      const names = [...new Set([...preferred.filter(name => Object.hasOwn(scripts, name)), ...discovered])].slice(0, 10);
       const writes = names.filter(name => typeof scripts[name] === 'string' && /(?:^|\s)(?:--fix|--write|-w)(?:\s|$)/.test(scripts[name]));
       const stems = new Set(facts.files.map(path => basename(path).split('.')[0] ?? '').filter(stem => /^[\w-]+$/.test(stem)));
       const tests = trackedFiles(root, [...stems].flatMap(stem => [stem + '.test.ts', stem + '-*.test.ts', stem + '.spec.ts']))
         .filter(path => existsSync(join(root, path))).slice(0, 4);
       const configs = statSync(root, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(root)
-        .filter(name => /^(?:vitest|playwright|cypress)(?:[.\w-]*)\.config\.[cm]?[jt]s$/.test(name)) : [];
+        .filter(name => /^(?:jest|vitest|playwright|cypress)(?:[.\w-]*)\.config\.[cm]?[jt]s$/.test(name)) : [];
       facts.sections.checks = [
         ...(tests.length ? ['Тесты по задаче: ' + tests.join(', ')] : []),
         ...(names.length > writes.length ? ['Скрипты package.json' + (manager ? ' (' + manager + ')' : '') + ': '
