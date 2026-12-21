@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { startServer } from '../src/server/server.js';
+import { askRunQuestions, readRun, runFile, updateRunStep } from '../src/core/runs.js';
 import { isRecord } from '../src/shared/guards.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -50,6 +51,47 @@ function idsOf(data: unknown, key: 'rules' | 'pipelines'): string[] {
 
   return data[key].filter(isRecord).map((item) => (typeof item.id === 'string' ? item.id : ''));
 }
+
+test('вопросы блокируют шаг, пока браузер не сохранит все ответы', async () => {
+  const root = createProject('questions');
+  const dir = join(root, '.pbmad');
+  const handle = await startServer({ port: 0, stateFile: null });
+  try {
+    const project = handle.register(root).id;
+    const runId = 'clarify';
+    const step = 'build';
+    const post = (name: string, body: Record<string, unknown>) => call(`${handle.url}api/runs/${name}`, {
+      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ project, runId, step, ...body }),
+    });
+    const read = () => readRun(runFile(dir, runId));
+    assert.equal((await post('start', { pipeline: 'demo', id: runId })).status, 201);
+    assert.equal((await post('step', { status: 'in_progress' })).status, 200);
+    const { id } = askRunQuestions(dir, runId, step, ['Какой вариант?', 'Для какой роли?']);
+    assert.equal(read()?.status, 'waiting');
+    assert.throws(() => updateRunStep(dir, runId, step, { status: 'success' }, { force: true }), /ожидает ответа/);
+    assert.equal((await post('answer', { id, answers: ['Второй'] })).status, 400);
+    assert.equal((await post('answer', { id, answers: ['Второй', '  '] })).status, 400);
+    assert.equal(read()?.steps.build?.clarifications?.[0]?.answers, null);
+
+    await post('control', { action: 'pause' });
+    const answers = ['Второй', 'Администратор'];
+    assert.equal((await post('answer', { id, answers })).status, 200);
+    assert.equal(read()?.status, 'paused');
+    assert.deepEqual(read()?.steps.build?.clarifications?.[0]?.answers, answers);
+    assert.equal((await post('answer', { id, answers })).status, 200);
+    assert.equal((await post('answer', { id, answers: ['Первый', 'Администратор'] })).status, 400);
+    await post('control', { action: 'resume' });
+    assert.equal(read()?.status, 'in_progress');
+
+    const next = askRunQuestions(dir, runId, step, ['Какой период?']);
+    assert.equal((await post('answer', { id, answers })).status, 400);
+    assert.equal((await post('answer', { id: next.id, answers: ['Неделя'] })).status, 200);
+    assert.equal((await post('step', { status: 'success' })).status, 200);
+    assert.equal(read()?.steps.build?.clarifications?.length, 2);
+  } finally {
+    await handle.close();
+  }
+});
 
 test('хаб обслуживает несколько проектов и не выходит за каталог проекта', async () => {
   const first = createProject('first');

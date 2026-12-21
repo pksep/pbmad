@@ -1,13 +1,31 @@
 import type { StepPatch, StepOptions } from './types.js';
+import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { asString } from './values.js';
 import { readJson, writeJson } from './files.js';
+import { loadProject } from './project.js';
 import { canSaveStepResult, parseStepResult } from './step-result.js';
-import { isRunControl, isRunFinished, isRunId, isStepStatus, TERMINAL_STATUSES } from '../shared/run-state.js';
+import {
+  isRunControl, isRunFinished, isRunId, isStepStatus, MAX_ANSWER_LENGTH, pendingClarification, TERMINAL_STATUSES,
+} from '../shared/run-state.js';
 import { isRecord } from '../shared/guards.js';
-import type { Pipeline, Run, RunControl, RunStatus, RunStepState, StepStatus } from '../shared/types.js';
+import type { Pipeline, Run, RunControl, RunStatus, RunStepState, StepClarification, StepStatus } from '../shared/types.js';
+
+const MAX_QUESTIONS = 10;
+const MAX_QUESTION_LENGTH = 2000;
+
+function isTextList(value: unknown, limit: number): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= MAX_QUESTIONS
+    && value.every(text => typeof text === 'string' && text.trim().length > 0 && text.length <= limit);
+}
+
+function isClarification(value: unknown): value is StepClarification {
+  return isRecord(value) && typeof value.id === 'string' && isTextList(value.questions, MAX_QUESTION_LENGTH)
+    && (value.answers === null
+      || (isTextList(value.answers, MAX_ANSWER_LENGTH) && value.answers.length === value.questions.length));
+}
 
 export function emptyStepState(): RunStepState {
   return { status: 'queued', agent: null, note: '', startedAt: null, finishedAt: null, matrix: {} };
@@ -187,6 +205,8 @@ export function updateRunStep(
     const previous = Object.hasOwn(run.steps, stepId) ? run.steps[stepId] : undefined;
     if (supplied && !previous) throw new Error(`Шаг "${stepId}" не найден в запуске`);
     const state = previous ?? emptyStepState();
+    if (pendingClarification(state)) throw new Error('Шаг ожидает ответа пользователя');
+    if (patch.status !== 'queued' && patch.status !== 'cancelled') ensureNoPendingDependencies(dir, run, stepId);
     const agent = patch.agent !== undefined ? patch.agent : state.agent;
     const result = supplied ?? (patch.status === state.status && agent === state.agent ? state.result : undefined);
     const step: RunStepState = {
@@ -197,8 +217,67 @@ export function updateRunStep(
       finishedAt: TERMINAL_STATUSES.includes(patch.status) ? now : null,
       matrix: patch.matrix ?? state.matrix,
       ...(result ? { result } : {}),
+      ...(state.clarifications ? { clarifications: state.clarifications } : {}),
     };
     run.steps = { ...run.steps, [stepId]: step };
+  });
+}
+
+function ensureNoPendingDependencies(dir: string, run: Run, stepId: string): void {
+  if (!Object.values(run.steps).some(pendingClarification)) return;
+
+  const pipeline = loadProject(dir, false).pipelines.find(item => item.id === run.pipeline);
+  const steps = new Map(pipeline?.steps.map(step => [step.id, step]));
+  const seen = new Set([stepId]);
+  const dependencies = [...(steps.get(stepId)?.needs ?? [])];
+  for (const id of dependencies) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (Object.hasOwn(run.steps, id) && pendingClarification(run.steps[id])) {
+      throw new Error(`Шаг "${id}" ожидает ответа пользователя`);
+    }
+    dependencies.push(...(steps.get(id)?.needs ?? []));
+  }
+}
+
+export function askRunQuestions(dir: string, runId: string, stepId: string, questions: string[]): StepClarification {
+  if (!isTextList(questions, MAX_QUESTION_LENGTH)) {
+    throw new Error(`Укажите от 1 до ${MAX_QUESTIONS} вопросов длиной до ${MAX_QUESTION_LENGTH} символов каждый`);
+  }
+  const clarification: StepClarification = { id: randomUUID(), questions: questions.map(text => text.trim()), answers: null };
+  mutateRun(dir, runId, run => {
+    if (run.control !== 'active') throw new Error('Запуск должен быть активен, чтобы задать вопросы');
+    const snapshot = loadProject(dir, false);
+    const step = snapshot.pipelines.find(pipeline => pipeline.id === run.pipeline)?.steps.find(item => item.id === stepId);
+    const state = Object.hasOwn(run.steps, stepId) ? run.steps[stepId] : undefined;
+    if (step?.type !== 'agent' || !state) throw new Error(`Шаг "${stepId}" не является шагом агента`);
+    if (pendingClarification(state)) throw new Error('Шаг уже ожидает ответа пользователя. Используйте run answers.');
+    if (state.status !== 'in_progress') throw new Error('Задать вопросы можно на шаге в работе');
+    if (!snapshot.agents.some(agent => agent.id === (state.agent ?? step.agent))) {
+      throw new Error(`У шага "${stepId}" нет профиля агента`);
+    }
+    state.status = 'waiting';
+    state.clarifications = [...(state.clarifications ?? []), clarification];
+  });
+  return clarification;
+}
+
+export function answerRunQuestions(dir: string, runId: string, stepId: string, id: string, input: unknown): Run {
+  if (!isTextList(input, MAX_ANSWER_LENGTH)) {
+    throw new Error(`Ответьте на каждый вопрос. Максимальная длина ответа — ${MAX_ANSWER_LENGTH} символов`);
+  }
+  const answers = input.map(text => text.trim());
+  return mutateRun(dir, runId, run => {
+    if (run.control === 'cancelled') throw new Error('Запуск отменён');
+    const state = Object.hasOwn(run.steps, stepId) ? run.steps[stepId] : undefined;
+    const latest = state?.clarifications?.at(-1);
+    if (!state || !latest || latest.id !== id) throw new Error('Эти вопросы больше не ожидают ответа');
+    if (latest.answers?.every((text, index) => text === answers[index]) && latest.answers.length === answers.length) return;
+    if (latest.answers !== null || state.status !== 'waiting') throw new Error('На эти вопросы уже ответили');
+    if (answers.length !== latest.questions.length) throw new Error('Ответьте на каждый вопрос');
+
+    latest.answers = answers;
+    state.status = 'in_progress';
   });
 }
 
@@ -256,6 +335,7 @@ function parseStepState(value: unknown): RunStepState {
   }
 
   const status = isStepStatus(record.status) ? record.status : 'queued';
+  const clarifications = Array.isArray(record.clarifications) ? record.clarifications.filter(isClarification) : [];
   let result;
   if (canSaveStepResult(status) && record.result !== undefined) {
     try {
@@ -272,6 +352,7 @@ function parseStepState(value: unknown): RunStepState {
     finishedAt: asString(record.finishedAt),
     matrix,
     ...(result ? { result } : {}),
+    ...(clarifications.length ? { clarifications } : {}),
   };
 }
 

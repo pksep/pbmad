@@ -1,5 +1,6 @@
 import type { AgentActivity, AppState, EditorMode, GraphSize, ProjectMemory, SaveState, SectionId, UiIconName } from './types.js';
 import {
+  answerQuestions,
   controlRun,
   createFile,
   deleteFile,
@@ -21,6 +22,7 @@ import { STATUS_OPTIONS, isRunActive, latestRun } from './selectors.js';
 import { renderSidebar } from './sidebar.js';
 import { Ship } from './ship.js';
 import { isEditableFile, isRecord } from '../shared/guards.js';
+import { pendingClarification } from '../shared/run-state.js';
 import type {
   AgentProfile,
   ChangeEvent,
@@ -324,6 +326,8 @@ function renderHeader(): void {
 
   if (run !== null && isRunActive(run)) {
     const isPaused = run.control === 'paused';
+    const status = run.status === 'waiting' && Object.values(run.steps).some(pendingClarification)
+      ? 'ждёт ответов пользователя' : STATUS_LABELS[run.status];
     const toggle = iconButton(isPaused ? 'play' : 'pause', isPaused ? 'Продолжить' : 'Пауза');
     const cancel = iconButton('stop', 'Отменить запуск');
 
@@ -334,7 +338,7 @@ function renderHeader(): void {
     cancel.addEventListener('click', () => {
       void handleRunControl(run.id, 'cancel');
     });
-    controls.append(textSpan('pipeline__status', STATUS_LABELS[run.status]), toggle, cancel);
+    controls.append(textSpan('pipeline__status', status), toggle, cancel);
   } else {
     const startButton = iconButton('play', 'Запустить');
 
@@ -617,7 +621,18 @@ function renderInspector(): void {
   title.append(icon(stepState?.status ?? 'queued'), textSpan('inspector__name', step.name));
   head.append(title);
 
-  if (run !== null) {
+  if (run && run.control !== 'cancelled' && pendingClarification(stepState)) {
+    const answer = element('button', 'btn btn--small');
+    answer.type = 'button';
+    answer.textContent = 'Ответить на вопросы';
+    answer.addEventListener('click', () => {
+      pipelineView = 'ship';
+      renderPipelineView(currentActivities());
+      const agentId = stepState?.agent ?? step.agent;
+      if (agentId !== null) ship.openQuestions(agentId, step.id);
+    });
+    head.append(answer);
+  } else if (run !== null) {
     const select = element('select', 'select');
 
     for (const status of STATUS_OPTIONS) {
@@ -1301,6 +1316,10 @@ function initSplitter(): void {
 async function init(): Promise<void> {
   ship = new Ship(byId('ship'), (file) => {
     void openFile(file);
+  }, async (target, answers) => {
+    await answerQuestions(target.projectId, target.runId, target.stepId, target.clarification.id, answers);
+    scheduleRefresh();
+    notify('Ответы отправлены');
   });
   editor = new Editor(
     {

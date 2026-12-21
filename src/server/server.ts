@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { CONFIG_DIR, findProjectDir, loadProject, projectName, toRelativePath } from '../core/project.js';
 import { readJson, writeJson } from '../core/files.js';
 import { refreshStepContext, startRunWithContext } from '../core/run-context.js';
-import { readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
+import { answerRunQuestions, readRun, runFile, setRunControl, updateRunStep } from '../core/runs.js';
 import { isRunId, isStepStatus } from '../shared/run-state.js';
 import { asString } from '../core/values.js';
 import { isEditableFile, isRecord } from '../shared/guards.js';
@@ -398,6 +398,31 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
 
     await handleRunStep(request, response, hub);
 
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/runs/answer') {
+    if (!isAllowedOrigin(request, hub.port())) {
+      sendJson(response, 403, { error: 'Запрос с чужого источника' });
+      return;
+    }
+
+    const body = await readJsonBody(request);
+    const entry = requireProject(hub, asString(body.project));
+    const runId = asString(body.runId);
+    const stepId = asString(body.step);
+    const id = asString(body.id);
+    if (!entry) {
+      sendJson(response, 404, { error: 'Проект не найден' });
+    } else if (!isRunId(runId) || !stepId || !id) {
+      sendJson(response, 400, { error: 'Ожидаются runId, step и id вопросов' });
+    } else {
+      try {
+        sendJson(response, 200, answerRunQuestions(entry.info.dir, runId, stepId, id, body.answers));
+      } catch (error) {
+        sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     return;
   }
 

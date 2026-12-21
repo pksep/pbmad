@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
 import { parseDocument } from './core/frontmatter.js';
@@ -12,6 +13,7 @@ import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
 import { verifyRunStep } from './core/verify.js';
 import {
+  askRunQuestions,
   listRuns,
   readRun,
   runFile,
@@ -20,7 +22,7 @@ import {
 } from './core/runs.js';
 import { defaultStateFile, startServer } from './server/server.js';
 import type { ServerHandle } from './server/types.js';
-import { STEP_STATUSES, isRunId, isStepStatus } from './shared/run-state.js';
+import { STEP_STATUSES, isRunId, isStepStatus, pendingClarification } from './shared/run-state.js';
 import { runTourAudit } from './core/tour-audit.js';
 import { isProjectInfo, isRecord } from './shared/guards.js';
 import type { Pipeline, ProjectInfo, ProjectSnapshot, Run, RunControl, StepStatus } from './shared/types.js';
@@ -70,6 +72,12 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
 
   pbmad run context <run> <step> [--dir <path>]
       Обновить и вывести контекст шага.
+
+  pbmad run ask <run> <step> <вопрос> [<вопрос> ...] [--dir <path>]
+      Показать вопросы над агентом на палубе и приостановить шаг до ответа пользователя.
+
+  pbmad run answers <run> <step> [<id вопросов>] [--wait] [--dir <path>]
+      Вывести вопросы и ответы в JSON. --wait ждёт до 30 секунд. Код 2 означает, что шаг ещё ждёт.
 
   pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--summary <text> | --result <json-file>] [--context [brief|none]] [--force]
       Обновить состояние шага. Статусы: ${STEP_STATUSES.join(', ')}.
@@ -526,6 +534,19 @@ async function commandRun(command: string[], flags: Map<string, string | boolean
     return runStep(dir, command.slice(1), flags);
   }
 
+  if (action === 'ask') {
+    const [, runId, stepId, ...questions] = command;
+    if (!isRunId(runId) || !stepId) throw new Error('Ожидается: pbmad run ask <run> <step> <вопрос> [<вопрос> ...]');
+    const clarification = askRunQuestions(dir, runId, stepId, questions);
+    console.log(`Вопросы опубликованы на палубе. Шаг «${stepId}» ждёт ответа пользователя.`);
+    console.log(`pbmad run answers ${runId} ${stepId} ${clarification.id} --wait`);
+    return 0;
+  }
+
+  if (action === 'answers') {
+    return runAnswers(dir, command[1], command[2], command[3], flags.get('wait') === true);
+  }
+
   if (action === 'verify') {
     const [, runId, stepId] = command;
     const [program, ...args] = executable;
@@ -655,6 +676,35 @@ function runContext(dir: string, runId: string | undefined, stepId: string | und
   return 0;
 }
 
+async function runAnswers(
+  dir: string, runId: string | undefined, stepId: string | undefined, id: string | undefined, wait: boolean,
+): Promise<number> {
+  if (!isRunId(runId) || !stepId) throw new Error('Ожидается: pbmad run answers <run> <step> [<id вопросов>] [--wait]');
+
+  const file = runFile(dir, runId);
+  const deadline = performance.now() + (wait ? 30_000 : 0);
+  do {
+    const run = readRun(file);
+    if (!run) throw new Error(`Запуск "${runId}" не найден`);
+    if (run.control === 'cancelled') throw new Error(`Запуск "${runId}" отменён`);
+
+    const rounds = Object.hasOwn(run.steps, stepId) ? run.steps[stepId]?.clarifications : undefined;
+    const clarification = id === undefined ? rounds?.at(-1) : rounds?.find(item => item.id === id);
+    if (!clarification) throw new Error(`У шага "${stepId}" нет такого набора вопросов`);
+    id = clarification.id;
+    if (clarification.answers !== null && run.control === 'active') {
+      console.log(JSON.stringify(clarification, null, 2));
+      return 0;
+    }
+
+    if (performance.now() >= deadline) {
+      console.error(run.control === 'paused' ? 'Запуск на паузе.' : 'Шаг ждёт ответа пользователя на палубе.');
+      return 2;
+    }
+    await delay(500);
+  } while (true);
+}
+
 function runControl(dir: string, runId: string | undefined, control: RunControl): number {
   if (runId === undefined) {
     throw new Error('Укажите id запуска');
@@ -687,6 +737,10 @@ function printRun(run: Run): void {
     const note = state.note.length > 0 ? ` — ${state.note}` : '';
 
     console.log(`  ${stepId}: ${state.status}${agent}${note}`);
+    const questions = pendingClarification(state)?.questions;
+    if (questions && run.control !== 'cancelled') {
+      for (const question of questions) console.log(`    Вопрос пользователю: ${question}`);
+    }
     if (state.result) console.log(`    Результат: ${state.result.summary}`);
   }
 }

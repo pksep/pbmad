@@ -1,10 +1,10 @@
 import type { SectionId, SidebarCallbacks, SidebarOptions, SidebarSection } from './types.js';
-import type { FileKind, ProjectSnapshot } from '../shared/types.js';
+import type { FileKind, ProjectSnapshot, Run, RunStatus } from '../shared/types.js';
 import { ACTIVITY_KIND_LABELS } from './activities.js';
 import { setAvatar } from './avatar.js';
 import { element, icon, iconButton, textSpan } from './dom.js';
 import { documentIcon, uiIcon } from './icons.js';
-import { latestRunsByPipeline } from './selectors.js';
+import { isRunActive, sidebarPipelines } from './selectors.js';
 
 export function renderSidebar(
   container: HTMLElement,
@@ -21,13 +21,13 @@ export function renderSidebar(
   }
 
   const pipelines = createSection('pipelines', 'Пайплайны', options, callbacks, () => callbacks.onCreate('pipeline'));
-  const latest = latestRunsByPipeline(snapshot.runs);
-
-  for (const pipeline of snapshot.pipelines) {
-    const run = latest.get(pipeline.id);
+  for (const { pipeline, run } of sidebarPipelines(snapshot)) {
     const button = createButton(pipeline.id === selectedPipelineId);
+    const status = activePipelineStatus(run);
 
-    button.append(icon(run?.status ?? 'queued'), textSpan('sidebar__name', pipeline.name));
+    button.classList.add('sidebar__button--pipeline');
+    if (status !== null) button.append(icon(status));
+    button.append(textSpan('sidebar__name', pipeline.name));
     button.title = pipeline.when;
     button.addEventListener('click', () => callbacks.onSelectPipeline(pipeline.id));
     pipelines.list.append(wrap(button));
@@ -73,6 +73,15 @@ export function renderSidebar(
   }
 
   container.replaceChildren(pipelines.root, rules.root, agents.root);
+}
+
+function activePipelineStatus(run: Run | undefined): RunStatus | null {
+  if (!run || !isRunActive(run)) return null;
+  if (run.control === 'paused') return 'paused';
+
+  const steps = Object.values(run.steps);
+  if (steps.some(step => step.status === 'in_progress')) return 'in_progress';
+  return steps.some(step => step.status === 'waiting') ? 'waiting' : null;
 }
 
 function createSection(

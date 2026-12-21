@@ -174,6 +174,10 @@ function renderContext(params: ContextRenderOptions): string {
   });
   const roleInstructions = role.filter(line => line.startsWith('- '));
   const instructions = [...interleave(stepInstructions.slice(1), roleInstructions.slice(1))];
+  const clarification = run.steps[step.id]?.clarifications?.at(-1);
+  const questionInstructions = clarification
+    ? 'Уточнения шага: `pbmad run answers ' + run.id + ' ' + step.id + ' --wait`.'
+    : 'Если нужен ответ пользователя, задай вопрос через `pbmad run ask <run> <step> <вопрос>`. Дождись ответа через `run answers --wait`.';
   const rules = documents.rulePaths.length ? 'Правила: ' + brief(documents.rulePaths.map(file => '.pbmad/' + file).join(', '), 150) : '';
   const guidance = [...(params.concise ? [] : instructions), ...documents.rules, ...role.filter(line => !line.startsWith('- '))];
   const blocks = [
@@ -181,6 +185,7 @@ function renderContext(params: ContextRenderOptions): string {
     scope.focus.length && !resolvedFocus ? 'Область: ' + brief(scope.focus.join(', '), 160) : '',
     'Профиль: .pbmad/' + profile.file + ' · шаг: .pbmad/' + pipeline.file,
     ...stepInstructions.slice(0, 1),
+    questionInstructions,
     ...roleInstructions.slice(0, 1),
     ...(project ? [
       'Рабочий каталог: ' + project.root.replaceAll('\\', '/'),
