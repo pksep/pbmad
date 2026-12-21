@@ -69,7 +69,7 @@ PBMAD очищает локальные данные при начале зап�
 Стартовые профили собирают разные сведения о рабочем каталоге. Укажите `--repo` для репозитория или пакета внутри workspace и `--focus` для имён файлов задачи.
 
 ~~~powershell
-pbmad run start new-page --dir ./pbmad-project --repo ./sep_erp_client --focus TimeTrackingPage.vue
+pbmad run start ui-layout --dir ./pbmad-project --repo ./sep_erp_client --focus TimeTrackingPage.vue
 pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client/packages/erp-widgets --client ./sep_erp_client
 ~~~
 
@@ -172,9 +172,9 @@ Frontmatter описывает структуру, тело — инструкц
 
 ```markdown
 ---
-id: new-page
-name: Страница по дизайну
-when: пользователь просит создать страницу по макету
+id: ui-layout
+name: Вёрстка
+when: пользователь просит сверстать страницу, модальное окно или таблицу
 rules: [org, frontend]
 steps:
   - id: analyze
