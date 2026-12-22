@@ -184,6 +184,7 @@ function renderContext(params: ContextRenderOptions): string {
     '# ' + brief(profile.name, 72) + ' · ' + brief(step.name, 100),
     scope.focus.length && !resolvedFocus ? 'Область: ' + brief(scope.focus.join(', '), 160) : '',
     'Профиль: .pbmad/' + profile.file + ' · шаг: .pbmad/' + pipeline.file,
+    existsSync(join(snapshot.dir, 'WORKFLOW.md')) ? 'Продолжай работу через PBMAD по .pbmad/WORKFLOW.md.' : '',
     ...stepInstructions.slice(0, 1),
     questionInstructions,
     ...roleInstructions.slice(0, 1),
