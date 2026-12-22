@@ -26,11 +26,13 @@ bun link
 
 ```powershell
 cd путь/к/проекту
-pbmad init                         # создать .pbmad со стартовым набором
+pbmad init                         # установить профили агентов и правила
 pbmad view                         # открыть интерфейс в браузере
 ```
 
-Дальше попросите агента в чате проекта сделать задачу: он выберет пайплайн и поведёт шаги. Чтобы он это умел, добавьте в `AGENTS.md` проекта [секцию PBMAD](#правила-для-агента).
+Создайте свой пайплайн кнопкой `+` в разделе «Пайплайны» или добавьте Markdown-файл в `.pbmad/pipelines/`. При инициализации PBMAD добавляет в этот каталог `.gitignore`, чтобы личные пайплайны оставались на компьютере. Повторный `init` сохраняет ваши пайплайны, в том числе при `--force`. [Примеры пайплайнов](docs/examples/pipelines)
+
+Дальше попросите агента в чате проекта сделать задачу. Он выберет подходящий локальный пайплайн и поведёт шаги. Добавьте в `AGENTS.md` проекта [секцию PBMAD](#правила-для-агента).
 
 ## Аудит туров SEP ERP
 
@@ -76,6 +78,8 @@ PBMAD очищает локальные данные при начале зап�
 
 Стартовые профили собирают разные сведения о рабочем каталоге. Укажите `--repo` для репозитория или пакета внутри workspace и `--focus` для имён файлов задачи.
 
+В примерах ниже `new-page` и `new-component` — идентификаторы ваших локальных пайплайнов.
+
 ~~~powershell
 pbmad run start new-page --dir ./pbmad-project --repo ./sep_erp_client --focus TimeTrackingPage.vue
 pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client/packages/erp-widgets --client ./sep_erp_client
@@ -91,7 +95,7 @@ pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client/pack
 
 ### Бэкенд SEP ERP
 
-`pbmad init` устанавливает профиль Израэля Хэндса (`backend-dev`), правила `.pbmad/rules/erp-backend.md` и пайплайн `erp-backend-change`. В существующем проекте запустите `pbmad init` для добавления отсутствующих шаблонов.
+`pbmad init` устанавливает профиль Израэля Хэндса (`backend-dev`) и правила `.pbmad/rules/erp-backend.md`. Команды ниже рассчитаны на локальный пайплайн `erp-backend-change`. [Пример пайплайна](docs/examples/pipelines/erp-backend-change.md)
 
 ~~~powershell
 pbmad run start erp-backend-change --repo ./sep_erp_server --focus excel-export.service.ts --id backend-change
@@ -282,7 +286,7 @@ context:
 | `pbmad view [--port <n>] [--no-open] [--dir <path>] [--foreground]` | Открывает интерфейс проекта; сервер запускается в фоне или переиспользуется |
 | `pbmad stop` | Останавливает сервер |
 | `pbmad projects` | Показывает открытые проекты |
-| `pbmad init [--dir <path>] [--force]` | Создаёт `.pbmad` со стартовым набором |
+| `pbmad init [--dir <path>] [--force]` | Устанавливает профили, правила и место для личных пайплайнов |
 | `pbmad list` | Показывает пайплайны и их шаги |
 | `pbmad check` | Проверяет ссылки на агентов, зависимости, циклы, файлы портретов |
 | `pbmad clean [--dry-run]` | Очищает устаревшие локальные данные или показывает кандидатов на удаление |
