@@ -187,6 +187,7 @@ function renderContext(params: ContextRenderOptions): string {
     existsSync(join(snapshot.dir, 'WORKFLOW.md')) ? 'Продолжай работу через PBMAD по .pbmad/WORKFLOW.md.' : '',
     ...stepInstructions.slice(0, 1),
     questionInstructions,
+    'На палубе сообщай через `pbmad run say <run> <step> "<реплика>"`, что сейчас делаешь. Пиши в начале шага, при смене действия, после важной находки или при блокере.',
     ...roleInstructions.slice(0, 1),
     ...(project ? [
       'Рабочий каталог: ' + project.root.replaceAll('\\', '/'),

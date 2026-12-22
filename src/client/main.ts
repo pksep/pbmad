@@ -289,9 +289,12 @@ function renderLive(): void {
 
 function renderHeader(): void {
   const container = byId('pipeline-header');
+  const meta = byId('pipeline-rules');
   const pipeline = selectedPipeline();
   const snapshot = state.snapshot;
 
+  meta.replaceChildren();
+  meta.hidden = true;
   if (pipeline === null || snapshot === null) {
     container.replaceChildren(textSpan('empty-hint', snapshot === null ? 'Нет проектов' : 'Пайплайнов нет'));
 
@@ -303,7 +306,6 @@ function renderHeader(): void {
   const title = element('div', 'pipeline__title');
   const heading = element('h1');
   const controls = element('div', 'pipeline__controls');
-  const meta = element('div', 'pipeline__meta');
   const description = element('p', 'pipeline__description');
   const edit = iconButton('edit', 'Открыть файл пайплайна');
 
@@ -371,7 +373,7 @@ function renderHeader(): void {
   const problems = snapshot.problems.filter((problem) => problem.file === pipeline.file);
 
   meta.hidden = meta.childElementCount === 0;
-  container.replaceChildren(top, description, meta);
+  container.replaceChildren(top, description);
 
   if (problems.length > 0) {
     container.append(renderProblems(problems));
@@ -397,7 +399,7 @@ function renderPipelineView(activities: ReadonlyMap<string, AgentActivity>): voi
   const showShip = pipeline !== null && pipelineView === 'ship';
   const showGraph = pipeline !== null && pipelineView === 'graph';
 
-  byId('pipeline-views').hidden = pipeline === null;
+  byId('pipeline-toolbar').hidden = pipeline === null;
   byId('ship').hidden = !showShip;
   byId('graph-view').hidden = !showGraph;
   byId('show-ship').setAttribute('aria-pressed', String(showShip));
@@ -490,8 +492,6 @@ function initZoom(): void {
       setZoom(zoom - 0.1);
     } else if (action === 'reset') {
       setZoom(1);
-    } else if (action === 'fit') {
-      setZoom((graph.clientWidth - 8) / Math.max(1, graphSize.width));
     }
   });
 
@@ -507,6 +507,53 @@ function initZoom(): void {
     },
     { passive: false },
   );
+}
+
+function initGraphFullscreen(): void {
+  const view = byId('graph-view');
+  const button = byId('graph-fullscreen');
+
+  function updateButton(): void {
+    const expanded = document.fullscreenElement === view || view.classList.contains('is-expanded');
+    const label = expanded ? 'Выйти из полноэкранного режима' : 'На весь экран';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', String(expanded));
+    button.classList.toggle('is-active', expanded);
+    button.innerHTML = uiIcon(expanded ? 'restore' : 'fit');
+  }
+
+  button.addEventListener('click', async () => {
+    if (document.fullscreenElement === view) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        notify('Не удалось выйти из полноэкранного режима', 'error');
+      }
+    } else if (view.classList.contains('is-expanded')) {
+      view.classList.remove('is-expanded');
+    } else if (document.fullscreenEnabled) {
+      try {
+        await view.requestFullscreen();
+      } catch {
+        view.classList.add('is-expanded');
+      }
+    } else {
+      view.classList.add('is-expanded');
+    }
+
+    updateButton();
+  });
+
+  document.addEventListener('fullscreenchange', updateButton);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && view.classList.contains('is-expanded')) {
+      view.classList.remove('is-expanded');
+      updateButton();
+      button.focus();
+    }
+  });
+  updateButton();
 }
 
 function applySide(): void {
@@ -1333,7 +1380,6 @@ async function init(): Promise<void> {
 
   byId('toggle-side').innerHTML = uiIcon('panel');
   byId('project-close').innerHTML = uiIcon('close');
-  byId('zoom-fit').innerHTML = uiIcon('fit');
   byId('pan-toggle').innerHTML = uiIcon('hand');
 
   for (const [view, iconName] of [['ship', 'ship'], ['graph', 'graph']] as const) {
@@ -1350,6 +1396,7 @@ async function init(): Promise<void> {
   editor.showEmpty();
   initSplitter();
   initZoom();
+  initGraphFullscreen();
   initPan();
   initSideToggle();
   initProjectSwitch();

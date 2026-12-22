@@ -6,6 +6,7 @@ export type ActivityKind = 'rest' | 'work' | 'wait';
 export interface AgentActivity {
   kind: ActivityKind;
   text: string;
+  atDesk: boolean;
 }
 
 export interface FileContent {

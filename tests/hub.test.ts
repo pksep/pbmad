@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'bun:test';
 
 import { startServer } from '../src/server/server.js';
-import { askRunQuestions, readRun, runFile, updateRunStep } from '../src/core/runs.js';
+import { addRunMessage, askRunQuestions, readRun, runFile, updateRunStep } from '../src/core/runs.js';
 import { isRecord } from '../src/shared/guards.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -88,6 +88,35 @@ test('вопросы блокируют шаг, пока браузер не с�
     assert.equal((await post('answer', { id: next.id, answers: ['Неделя'] })).status, 200);
     assert.equal((await post('step', { status: 'success' })).status, 200);
     assert.equal(read()?.steps.build?.clarifications?.length, 2);
+  } finally {
+    await handle.close();
+  }
+});
+
+test('реплика агента доступна через API и остаётся после завершения шага', async () => {
+  const root = createProject('speech');
+  const dir = join(root, '.pbmad');
+  const handle = await startServer({ port: 0, stateFile: null });
+  try {
+    const project = handle.register(root).id;
+    const runId = 'speech';
+    const started = await call(`${handle.url}api/runs/start`, {
+      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ project, pipeline: 'demo', id: runId }),
+    });
+    assert.equal(started.status, 201);
+    assert.throws(() => addRunMessage(dir, runId, 'build', 'Начинаю разбор'), /Шаг должен быть/);
+    updateRunStep(dir, runId, 'build', { status: 'in_progress' });
+    assert.throws(() => addRunMessage(dir, runId, 'build', ' '.repeat(2)), /от 1 до 280/);
+    addRunMessage(dir, runId, 'build', '  Причину нашёл, проверяю решение.  ');
+    updateRunStep(dir, runId, 'build', { status: 'success', result: { summary: 'Готово' } });
+
+    const state = await call(`${handle.url}api/state?project=${project}`);
+    const saved = readRun(runFile(dir, runId))?.steps.build?.messages;
+    assert.equal(state.status, 200);
+    assert.ok(isRecord(state.data) && Array.isArray(state.data.runs));
+    assert.deepEqual(state.data.runs[0]?.steps?.build?.messages, saved);
+    assert.equal(saved?.[0]?.text, 'Причину нашёл, проверяю решение.');
+    assert.equal(saved?.[0]?.agent, 'dev');
   } finally {
     await handle.close();
   }

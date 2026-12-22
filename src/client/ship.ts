@@ -4,6 +4,7 @@ import { ACTIVITY_KIND_LABELS } from './activities.js';
 import { hashOf } from './avatar.js';
 import { element, textSpan } from './dom.js';
 import { DECK_WIDTH, drawCrewSprite, drawShip, type Berth, type Point } from './ship-art.js';
+import { ShipActivity } from './ship-activity.js';
 import { shipHandoffs, type ShipHandoff } from './ship-handoffs.js';
 import type { ActivityKind, AgentActivity } from './types.js';
 
@@ -13,6 +14,7 @@ interface CrewMember {
   name: HTMLElement;
   signal: HTMLElement;
   questions: HTMLButtonElement;
+  speech: HTMLElement;
   work: Berth;
   rest: Berth;
   berth: Berth | null;
@@ -78,6 +80,7 @@ export class Ship {
   private readonly crew = new Map<string, CrewMember>();
   private readonly questionsDialog = element('dialog', 'ship-questions');
   private readonly questionStatus = element('span', 'ship-question-status');
+  private readonly activityPanel = new ShipActivity();
   private readonly pendingQuestions = new Map<string, QuestionTarget[]>();
   private openQuestionsId: string | undefined;
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -98,6 +101,8 @@ export class Ship {
     private readonly submitAnswers: (target: QuestionTarget, answers: string[]) => Promise<void>,
   ) {
     const status = element('div', 'ship-status');
+    const layout = element('div', 'ship-layout');
+    const deck = element('div', 'ship-layout__deck');
     const legend = element('ul', 'ship-legend');
     const log = element('div', 'ship-log');
 
@@ -120,7 +125,9 @@ export class Ship {
     this.questionsDialog.setAttribute('aria-labelledby', 'ship-questions-title');
     this.questionStatus.setAttribute('role', 'status');
     status.append(legend, log, this.questionStatus);
-    container.append(this.viewport, status, this.questionsDialog);
+    deck.append(this.viewport, status);
+    layout.append(deck, this.activityPanel.root);
+    container.append(layout, this.questionsDialog);
     this.reducedMotion.addEventListener('change', () => {
       if (this.reducedMotion.matches) {
         this.stopMotion();
@@ -176,11 +183,12 @@ export class Ship {
     const questionStatus = waiting.length ? `Ждут ответов: ${waiting.join(', ')}` : '';
     if (this.questionStatus.textContent !== questionStatus) this.questionStatus.textContent = questionStatus;
 
+    const captions = this.activityPanel.render(pipeline, run, this.agentsById);
     const counts = { work: 0, wait: 0, rest: 0 };
     for (const agent of agents) {
       const member = this.crew.get(agent.id)!;
-      const activity = activities.get(agent.id) ?? { kind: 'rest', text: 'отдыхает' };
-      this.moveCrew(member, activity.kind === 'rest' ? member.rest : member.work, animateWalk);
+      const activity = activities.get(agent.id) ?? { kind: 'rest', text: 'отдыхает', atDesk: false };
+      this.moveCrew(member, activity.atDesk ? member.work : member.rest, animateWalk);
       member.button.dataset.activity = activity.kind;
       member.button.title = `${agent.name} · ${agent.role}\n${ACTIVITY_KIND_LABELS[activity.kind]} · ${activity.text}`;
       member.button.setAttribute('aria-label', `${agent.name}, ${activity.text}. Открыть профиль`);
@@ -190,6 +198,11 @@ export class Ship {
       member.questions.hidden = count === 0;
       member.questions.textContent = `? ${count}`;
       member.questions.setAttribute('aria-label', `Ответить на вопросы · ${agent.name} (${count})`);
+      const caption = count === 0 ? captions.get(agent.id) : undefined;
+      const text = caption?.text ?? '';
+      member.speech.hidden = text.length === 0;
+      member.speech.classList.toggle('crew-speech--action', caption?.kind === 'action');
+      if (member.speech.textContent !== text) member.speech.textContent = text;
       counts[activity.kind] += 1;
     }
     for (const kind of ACTIVITY_KEYS) this.counts.get(kind)!.textContent = String(counts[kind]);
@@ -293,6 +306,9 @@ export class Ship {
       const signal = element('span', 'crew-agent__signal');
       const message = element('span', 'crew-agent__message');
       const questions = element('button', 'crew-agent-questions');
+      const speech = textSpan('crew-speech', '');
+      speech.hidden = true;
+      speech.setAttribute('aria-hidden', 'true');
 
       button.type = 'button';
       button.dataset.agent = agent.id;
@@ -312,10 +328,10 @@ export class Ship {
       drawCrewSprite(sheet, hashOf(agent.id), hashOf(`${agent.id}#hat`));
       sprite.append(sheet);
       button.append(sprite, signal, message, name);
-      position.append(button, questions);
+      position.append(button, questions, speech);
       this.roster.append(position);
       this.crew.set(agent.id, {
-        position, button, name, signal, questions, ...plan.crew[index]!, berth: null, destination: null, walk: null,
+        position, button, name, signal, questions, speech, ...plan.crew[index]!, berth: null, destination: null, walk: null,
       });
     }
   }

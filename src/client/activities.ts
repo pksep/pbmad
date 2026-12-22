@@ -17,8 +17,8 @@ const ACTIVITY_RULES: ReadonlyArray<{ pattern: RegExp; text: string }> = [
   { pattern: /analy|audit|разбор|анализ/i, text: 'анализирует' },
   { pattern: /plan|план|архитект/i, text: 'изучает требования' },
   { pattern: /doc|документ/i, text: 'пишет документацию' },
+  { pattern: /\bpr\b|pull request/i, text: 'оформляет PR' },
   { pattern: /publish|release|релиз|публик/i, text: 'выпускает версию' },
-  { pattern: /(^|\s)pr(\s|$)|оформ/i, text: 'оформляет PR' },
   { pattern: /branch|ветк/i, text: 'готовит ветку' },
   { pattern: /integrat|подключ/i, text: 'подключает в клиент' },
   { pattern: /inventory|инвентар/i, text: 'инвентаризирует' },
@@ -47,24 +47,28 @@ export function agentActivities(agents: AgentProfile[], pipeline: Pipeline | nul
     for (const step of pipeline.steps) {
       const state = run.steps[step.id];
       const agent = state?.agent ?? step.agent;
-      if (!state || agent === null) continue;
+      if (step.type !== 'agent' || !state || agent === null) continue;
 
       if (state.status === 'in_progress') {
         busy.add(agent);
-        active.set(agent, run.control === 'paused' ? { kind: 'wait', text: 'на паузе' }
-          : { kind: 'work', text: stepActivity(step) });
+        active.set(agent, run.control === 'paused' ? { kind: 'wait', text: 'на паузе', atDesk: true }
+          : { kind: 'work', text: stepActivity(step), atDesk: true });
       } else if (state.status === 'waiting' && !busy.has(agent)) {
-        active.set(agent, { kind: 'wait', text: 'ждёт подтверждения' });
+        active.set(agent, { kind: 'wait', text: 'ждёт подтверждения', atDesk: true });
+      } else if (state.status === 'queued' && !active.has(agent)) {
+        active.set(agent, { kind: 'wait', text: 'ждёт своей очереди', atDesk: false });
       }
     }
     for (const step of pipeline.steps) {
       const state = run.steps[step.id];
       const agent = state?.agent ?? step.agent;
-      if (agent !== null && pendingClarification(state)) active.set(agent, { kind: 'wait', text: 'ждёт ответов' });
+      if (step.type === 'agent' && agent !== null && pendingClarification(state)) {
+        active.set(agent, { kind: 'wait', text: 'ждёт ответов', atDesk: true });
+      }
     }
   }
 
-  return new Map(agents.map(agent => [agent.id, active.get(agent.id) ?? { kind: 'rest', text: idleActivity(agent) }]));
+  return new Map(agents.map(agent => [agent.id, active.get(agent.id) ?? { kind: 'rest', text: idleActivity(agent), atDesk: false }]));
 }
 
 function idleActivity(agent: AgentProfile): string {

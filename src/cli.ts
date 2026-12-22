@@ -15,6 +15,7 @@ import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
 import { verifyRunStep } from './core/verify.js';
 import {
+  addRunMessage,
   askRunQuestions,
   listRuns,
   readRun,
@@ -81,6 +82,9 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
 
   pbmad run answers <run> <step> [<id вопросов>] [--wait] [--dir <path>]
       Вывести вопросы и ответы в JSON. --wait ждёт до 30 секунд. Код 2 означает, что шаг ещё ждёт.
+
+  pbmad run say <run> <step> <текст> [--dir <path>]
+      Опубликовать короткую реплику агента на палубе.
 
   pbmad run step <run> <step> <status> [--agent <id>] [--note <text>] [--matrix <name=status,...>] [--summary <text> | --result <json-file>] [--context [brief|none]] [--force]
       Обновить состояние шага. Статусы: ${STEP_STATUSES.join(', ')}.
@@ -576,6 +580,14 @@ async function commandRun(command: string[], flags: Map<string, string | boolean
 
   if (action === 'answers') {
     return runAnswers(dir, command[1], command[2], command[3], flags.get('wait') === true);
+  }
+
+  if (action === 'say') {
+    const [, runId, stepId, ...text] = command;
+    if (!isRunId(runId) || !stepId) throw new Error('Ожидается: pbmad run say <run> <step> <текст>');
+    addRunMessage(dir, runId, stepId, text.join(' '));
+    console.log(`Реплика опубликована · ${runId} / ${stepId}`);
+    return 0;
   }
 
   if (action === 'verify') {

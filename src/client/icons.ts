@@ -78,6 +78,7 @@ export const UI_ICON_BODIES = {
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
   check: '<path d="M3 8.5l3 3 7-7"/>',
   fit: '<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>',
+  restore: '<path d="M2.5 6H6V2.5M10 2.5V6h3.5M13.5 10H10v3.5M6 13.5V10H2.5"/>',
   hand:
     '<path d="M5 9V4.2a1 1 0 0 1 2 0V8M7 8V3a1 1 0 0 1 2 0v5M9 8V3.6a1 1 0 0 1 2 0V8M11 8.5V5.6a1 1 0 0 1 2 0V10c0 2.5-1.6 4-4 4-1.8 0-2.9-.8-3.7-2.2L3.4 9.3a.9.9 0 0 1 1.5-1L6 9.8L5 9"/>',
   pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',

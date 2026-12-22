@@ -5,16 +5,24 @@ import { join } from 'node:path';
 
 import { asString } from './values.js';
 import { readJson, writeJson } from './files.js';
-import { loadProject } from './project.js';
+import { loadProject, resolveAgentId } from './project.js';
 import { canSaveStepResult, parseStepResult } from './step-result.js';
 import {
   isRunControl, isRunFinished, isRunId, isStepStatus, MAX_ANSWER_LENGTH, pendingClarification, TERMINAL_STATUSES,
 } from '../shared/run-state.js';
 import { isRecord } from '../shared/guards.js';
-import type { Pipeline, Run, RunControl, RunStatus, RunStepState, StepClarification, StepStatus } from '../shared/types.js';
+import type { Pipeline, Run, RunControl, RunStatus, RunStepState, StepClarification, StepMessage, StepStatus } from '../shared/types.js';
 
 const MAX_QUESTIONS = 10;
 const MAX_QUESTION_LENGTH = 2000;
+const MAX_MESSAGES_PER_STEP = 50;
+const MAX_MESSAGE_LENGTH = 280;
+
+function isStepMessage(value: unknown): value is StepMessage {
+  return isRecord(value) && typeof value.agent === 'string' && typeof value.at === 'string'
+    && Number.isFinite(Date.parse(value.at)) && typeof value.text === 'string'
+    && value.text.trim().length > 0 && value.text.length <= MAX_MESSAGE_LENGTH;
+}
 
 function isTextList(value: unknown, limit: number): value is string[] {
   return Array.isArray(value) && value.length > 0 && value.length <= MAX_QUESTIONS
@@ -218,8 +226,31 @@ export function updateRunStep(
       matrix: patch.matrix ?? state.matrix,
       ...(result ? { result } : {}),
       ...(state.clarifications ? { clarifications: state.clarifications } : {}),
+      ...(state.messages ? { messages: state.messages } : {}),
     };
     run.steps = { ...run.steps, [stepId]: step };
+  });
+}
+
+export function addRunMessage(dir: string, runId: string, stepId: string, message: string): Run {
+  const text = message.trim();
+  if (!text || text.length > MAX_MESSAGE_LENGTH) {
+    throw new Error(`Укажите реплику длиной от 1 до ${MAX_MESSAGE_LENGTH} символов`);
+  }
+
+  return mutateRun(dir, runId, (run, now) => {
+    if (run.control !== 'active') throw new Error('Реплики доступны для активного запуска');
+    const state = Object.hasOwn(run.steps, stepId) ? run.steps[stepId] : undefined;
+    if (state?.status !== 'in_progress' && state?.status !== 'waiting') throw new Error('Шаг должен быть в работе или в ожидании');
+
+    const snapshot = loadProject(dir, false);
+    const step = snapshot.pipelines.find(pipeline => pipeline.id === run.pipeline)?.steps.find(item => item.id === stepId);
+    const agent = resolveAgentId(snapshot.agents, state.agent ?? step?.agent ?? null);
+    if (step?.type !== 'agent' || !agent || !snapshot.agents.some(profile => profile.id === agent)) {
+      throw new Error(`У шага "${stepId}" нет профиля агента`);
+    }
+
+    state.messages = [...(state.messages ?? []).slice(-(MAX_MESSAGES_PER_STEP - 1)), { agent, text, at: now }];
   });
 }
 
@@ -336,6 +367,7 @@ function parseStepState(value: unknown): RunStepState {
 
   const status = isStepStatus(record.status) ? record.status : 'queued';
   const clarifications = Array.isArray(record.clarifications) ? record.clarifications.filter(isClarification) : [];
+  const messages = Array.isArray(record.messages) ? record.messages.filter(isStepMessage).slice(-MAX_MESSAGES_PER_STEP) : [];
   let result;
   if (canSaveStepResult(status) && record.result !== undefined) {
     try {
@@ -353,6 +385,7 @@ function parseStepState(value: unknown): RunStepState {
     matrix,
     ...(result ? { result } : {}),
     ...(clarifications.length ? { clarifications } : {}),
+    ...(messages.length ? { messages } : {}),
   };
 }
 

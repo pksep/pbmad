@@ -26,10 +26,15 @@
           <div id="sidebar"></div>
         </nav>
         <main class="main">
-          <div class="main__header" id="pipeline-header"></div>
-          <div class="pipeline-views" id="pipeline-views" hidden role="group" aria-label="Вид пайплайна">
-            <button type="button" id="show-ship" aria-controls="ship" aria-pressed="true">Палуба</button>
-            <button type="button" id="show-graph" aria-controls="graph-view" aria-pressed="false">Схема шагов</button>
+          <div class="main__header">
+            <div id="pipeline-header"></div>
+            <div class="pipeline__toolbar" id="pipeline-toolbar" hidden>
+              <div class="pipeline__meta" id="pipeline-rules" hidden></div>
+              <div class="pipeline-views" role="group" aria-label="Вид пайплайна">
+                <button type="button" id="show-ship" aria-controls="ship" aria-pressed="true">Палуба</button>
+                <button type="button" id="show-graph" aria-controls="graph-view" aria-pressed="false">Схема шагов</button>
+              </div>
+            </div>
           </div>
           <section class="ship-view" id="ship" aria-label="Палуба" hidden></section>
           <div class="graph-wrap" id="graph-view" hidden>
@@ -38,7 +43,7 @@
               <button type="button" data-zoom="out" title="Уменьшить">−</button>
               <button type="button" data-zoom="reset" id="zoom-label" title="Масштаб 100%">100%</button>
               <button type="button" data-zoom="in" title="Увеличить">+</button>
-              <button type="button" class="icon-button" data-zoom="fit" id="zoom-fit" title="Вписать по ширине"></button>
+              <button type="button" class="icon-button" id="graph-fullscreen" title="На весь экран" aria-label="На весь экран" aria-pressed="false"></button>
               <button type="button" class="icon-button" id="pan-toggle" title="Рука: тяните граф мышью"></button>
             </div>
           </div>

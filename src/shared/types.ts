@@ -75,6 +75,13 @@ export interface RunStepState {
   matrix: Record<string, StepStatus>;
   result?: StepResult;
   clarifications?: StepClarification[];
+  messages?: StepMessage[];
+}
+
+export interface StepMessage {
+  agent: string;
+  text: string;
+  at: string;
 }
 
 export interface StepClarification {
