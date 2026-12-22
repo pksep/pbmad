@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 
 import { analyzeInventory, selectorGroups, wordingRules } from '../src/tour/findings.mjs';
 import { displayPath, samplePath } from '../src/tour/inventory.mjs';

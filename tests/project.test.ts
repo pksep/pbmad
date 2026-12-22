@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 
 import { findProjectDir, loadProject } from '../src/core/project.js';
 import { refreshStepContext } from '../src/core/run-context.js';

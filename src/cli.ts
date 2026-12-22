@@ -50,7 +50,7 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
       Показать проекты, открытые на сервере.
 
   pbmad init [--dir <path>] [--force]
-      Создать каталог .pbmad со стартовым набором правил, агентов и пайплайнов.
+      Создать каталог .pbmad с профилями агентов, правилами и местом для личных пайплайнов.
 
   pbmad list [--dir <path>]
       Показать пайплайны проекта.
@@ -405,13 +405,23 @@ function commandInit(flags: Map<string, string | boolean>): number {
 
   copyTree(TEMPLATE_DIR, target, force, result);
 
+  const pipelines = join(target, 'pipelines');
+  mkdirSync(pipelines, { recursive: true });
+  try {
+    writeFileSync(join(pipelines, '.gitignore'), '*\n!.gitignore\n', { encoding: 'utf8', flag: 'wx' });
+    result.created += 1;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    result.skipped += 1;
+  }
+
   if (!hadProjectFile) {
     writeProjectName(projectFile, basename(startDirectory(flags)));
   }
 
   console.log(`Каталог ${target}`);
   console.log(`Создано файлов: ${result.created}, пропущено существующих: ${result.skipped}`);
-  console.log('Дальше: "pbmad view" — открыть интерфейс, "pbmad check" — проверить.');
+  console.log('Дальше: "pbmad view" — открыть интерфейс и создать свой пайплайн, "pbmad check" — проверить.');
 
   return 0;
 }

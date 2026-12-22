@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 
 import { canonicalClient, contextPath, latestTourContextEvidence, saveTourContextEvidence } from '../src/core/context-store.js';
 import { cleanCheckoutRevision } from '../src/core/git.mjs';
@@ -130,9 +130,12 @@ test('профиль получает факты выбранного пакет
   assert.doesNotMatch(concise?.text ?? '', /Проверяй публичные импорты виджета|Публичные импорты|@example\/widget|Исходники:/);
 
   write(pkg, JSON.stringify({ scripts: { 'test:layout': 'bun test' } }));
+  write(join(repo, 'bun.lock'), '{}');
+
   const updated = refreshStepContext(loadProject(dir), run, 'check');
+
   assert.ok(updated);
-  assert.match(updated.text, /test:layout/);
+  assert.match(updated.text, /Скрипты package\.json \(bun\): test:layout/);
   assert.doesNotMatch(updated.text, /test:widget/);
   assert.ok(updated.tokensUpperBound <= updated.maxTokens);
 });

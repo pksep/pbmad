@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 
 import { latestTourContextEvidence, saveTourContextEvidence, TOUR_PIPELINE } from '../src/core/context-store.js';
 import { cleanLocalRuns } from '../src/core/retention.js';
 import { listRuns, runFile, writeRun } from '../src/core/runs.js';
 import type { RunControl, StepStatus } from '../src/shared/types.js';
 
-test('ограничивает историю и тяжёлые артефакты, сохраняет свежие находки и рабочие прогоны', (t) => {
+test('ограничивает историю и тяжёлые артефакты, сохраняет свежие находки и рабочие прогоны', () => {
   const root = mkdtempSync(join(tmpdir(), 'pbmad-retention-'));
   const dir = join(root, '.pbmad');
   const checkout = join(root, 'erp');
@@ -65,7 +65,7 @@ test('ограничивает историю и тяжёлые артефакт
     symlinkSync(external, join(dir, 'artifacts', 'redirected'), 'junction');
   } catch (error) {
     if (!['EPERM', 'EACCES', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-    t.diagnostic('Среда не разрешает создание ссылки на внешний каталог');
+    console.warn('Среда не разрешает создание ссылки на внешний каталог');
   }
 
   for (let index = 0; index < 32; index += 1) journal('demo-' + index, 5 + index, 'success', 'demo');
