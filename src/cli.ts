@@ -1,13 +1,15 @@
 import type { ParsedArgs, HubInfo } from './cli-types.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
 import { parseDocument } from './core/frontmatter.js';
+import { applyInit, planInit } from './core/init.js';
 import { cleanLocalRuns } from './core/retention.js';
 import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
@@ -49,8 +51,9 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad projects [--port <n>]
       Показать проекты, открытые на сервере.
 
-  pbmad init [--dir <path>] [--force]
-      Создать каталог .pbmad с профилями агентов, правилами и местом для личных пайплайнов.
+  pbmad init [--dir <path>] [--dry-run] [--force]
+      Установить или обновить базовые правила, профили, пайплайны и инструкции для ИИ.
+      --dry-run покажет изменения без записи. --force подтвердит перечисленные замены без вопроса.
 
   pbmad list [--dir <path>]
       Показать пайплайны проекта.
@@ -392,36 +395,65 @@ async function commandProjects(flags: Map<string, string | boolean>): Promise<nu
   return 0;
 }
 
-function commandInit(flags: Map<string, string | boolean>): number {
-  if (!existsSync(TEMPLATE_DIR)) {
-    throw new Error(`Шаблон не найден: ${TEMPLATE_DIR}`);
+async function confirmInit(): Promise<boolean> {
+  if (!process.stdin.isTTY) {
+    console.error('Нет интерактивного терминала. Для подтверждения перечисленных замен повторите команду с --force.');
+
+    return false;
   }
 
-  const target = join(startDirectory(flags), CONFIG_DIR);
-  const force = flags.get('force') === true;
-  const projectFile = join(target, 'project.json');
-  const hadProjectFile = existsSync(projectFile);
-  const result = { created: 0, skipped: 0 };
+  const input = createInterface({ input: process.stdin, output: process.stdout });
 
-  copyTree(TEMPLATE_DIR, target, force, result);
-
-  const pipelines = join(target, 'pipelines');
-  mkdirSync(pipelines, { recursive: true });
   try {
-    writeFileSync(join(pipelines, '.gitignore'), '*\n!.gitignore\n', { encoding: 'utf8', flag: 'wx' });
-    result.created += 1;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    result.skipped += 1;
+    const answer = await input.question('Применить все изменения? [да/Нет] ');
+
+    return /^(да|д|yes|y)$/i.test(answer.trim());
+  } finally {
+    input.close();
+  }
+}
+
+async function commandInit(flags: Map<string, string | boolean>): Promise<number> {
+  const plan = planInit(startDirectory(flags), TEMPLATE_DIR);
+  const created = plan.changes.filter(change => change.action === 'create');
+  const replaced = plan.changes.filter(change => change.action === 'replace');
+  const append = plan.changes.some(change => change.action === 'append');
+  const preview = flags.get('dry-run') === true;
+
+  console.log(`Проект: ${plan.root}`);
+
+  if (!plan.changes.length) {
+    console.log('Изменений нет.');
+
+    return 0;
   }
 
-  if (!hadProjectFile) {
-    writeProjectName(projectFile, basename(startDirectory(flags)));
+  if (preview || replaced.length) {
+    for (const change of created) console.log(`Добавить ${change.path}`);
+  }
+  if (append) console.log('В AGENTS.md добавится инструкция PBMAD. Текст проекта сохранится.');
+
+  if (replaced.length) {
+    console.warn('Внимание! Локальные изменения в следующих файлах будут перезаписаны:');
+    for (const { path } of replaced) {
+      console.warn('  ' + path + (path === 'AGENTS.md' ? ' (только блок PBMAD)' : ''));
+    }
   }
 
-  console.log(`Каталог ${target}`);
-  console.log(`Создано файлов: ${result.created}, пропущено существующих: ${result.skipped}`);
-  console.log('Дальше: "pbmad view" — открыть интерфейс и создать свой пайплайн, "pbmad check" — проверить.');
+  if (preview) {
+    console.log('Предпросмотр. Файлы не изменены.');
+
+    return 0;
+  }
+
+  if (replaced.length && flags.get('force') !== true && !(await confirmInit())) {
+    console.log('Обновление отменено. Файлы не изменены.');
+
+    return 2;
+  }
+
+  applyInit(plan);
+  console.log(`Создано файлов: ${created.length}. Обновлено: ${plan.changes.length - created.length}.`);
 
   return 0;
 }
@@ -481,17 +513,6 @@ function hasProfileHash(file: string, hash: string): boolean {
   if (!existsSync(file)) return false;
   const text = readFileSync(file, 'utf8').trim().replaceAll('\r\n', '\n');
   return createHash('sha256').update(text).digest('hex') === hash;
-}
-
-function writeProjectName(file: string, name: string): void {
-  const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-
-  if (!isRecord(parsed)) {
-    return;
-  }
-
-  parsed.name = name;
-  writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
 }
 
 function commandList(flags: Map<string, string | boolean>): number {
