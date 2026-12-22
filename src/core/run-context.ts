@@ -189,7 +189,7 @@ function renderContext(params: ContextRenderOptions): string {
     ...roleInstructions.slice(0, 1),
     ...(project ? [
       'Рабочий каталог: ' + project.root.replaceAll('\\', '/'),
-      project.instructions ? 'Правила рабочего каталога: ' + project.instructions : '',
+      project.instructions ? 'Перед выполнением шага прочитай правила рабочего каталога в `' + project.instructions + '`.' : '',
       targetFiles.length ? 'Найденные файлы задачи: ' + targetFiles.join(', ') : '',
     ] : []),
     ...dependencies,

@@ -70,7 +70,8 @@ PBMAD очищает локальные данные при начале зап�
 
 ~~~powershell
 pbmad run start ui-layout --dir ./pbmad-project --repo ./sep_erp_client --focus TimeTrackingPage.vue
-pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client/packages/erp-widgets --client ./sep_erp_client
+pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client
+pbmad run start new-component --dir ./pbmad-project --repo ./sep_yui --client ./sep_erp_client
 ~~~
 
 Если у шага есть `repo`, PBMAD сначала ищет этот каталог относительно корня проекта PBMAD. Шаги, указывающие на клиент ERP, могут использовать путь из `--client`. Затем выбирается `--repo`, `--client` или корень проекта PBMAD. При обновлении пакета PBMAD снова читает сведения из выбранного каталога.
