@@ -105,7 +105,7 @@ test('профиль получает факты выбранного пакет
   const packet = contexts[0];
   assert.ok(packet);
   assert.match(packet.text, /Найденные файлы задачи: src\/index\.ts/);
-  assert.match(packet.text, /Правила рабочего каталога: AGENTS\.md/);
+  assert.match(packet.text, /Перед выполнением шага прочитай правила рабочего каталога в `AGENTS\.md`\./);
   assert.match(packet.text, /@example\/widget · pnpm@10\.0\.0 · private/);
   assert.match(packet.text, /Публичные импорты: \., \.\/styles/);
   assert.match(packet.text, /Проверяй публичные импорты виджета/);
@@ -123,7 +123,7 @@ test('профиль получает факты выбранного пакет
   assert.equal(concise.maxTokens, Math.floor(packet.maxTokens * 0.8));
   assert.ok(concise.tokensUpperBound <= concise.maxTokens);
   assert.ok(concise.tokensUpperBound < packet.tokensUpperBound);
-  assert.match(concise?.text ?? '', /Правила рабочего каталога: AGENTS\.md/);
+  assert.match(concise.text, /Перед выполнением шага прочитай правила рабочего каталога в `AGENTS\.md`\./);
   assert.match(concise?.text ?? '', /Запусти целевые проверки\./);
   assert.match(concise?.text ?? '', /test:widget/);
   assert.match(concise?.text ?? '', /\.pbmad\/rules\/widget\.md/);

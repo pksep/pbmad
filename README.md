@@ -40,7 +40,7 @@ pbmad view                         # открыть интерфейс в бра
 - Если содержимое отличается, команда перечислит заменяемые файлы и запросит одно подтверждение до начала записи. При отказе или нажатии Enter весь проект останется без изменений.
 - Файлы с собственными именами, существующий `.pbmad/project.json`, `pipelines/.gitignore` и история запусков сохраняются. Локальные правки в одноимённых шаблонах при подтверждении заменяются. Чтобы сохранить свою версию, перенесите её в отдельный файл с уникальным идентификатором.
 
-Например, если вы меняли `.pbmad/rules/frontend.md` и `.pbmad/pipelines/new-page.md`, команда укажет оба пути. Для просмотра без записи выполните `pbmad init --dry-run`. В неинтерактивном запуске при необходимости замены команда вернёт код 2. После согласования списка примените `pbmad init --force`. Этот флаг пропускает вопрос, сохраняя предупреждение.
+Например, если вы меняли `.pbmad/rules/frontend.md` и `.pbmad/pipelines/ui-layout.md`, команда укажет оба пути. Для просмотра без записи выполните `pbmad init --dry-run`. В неинтерактивном запуске при необходимости замены команда вернёт код 2. После согласования списка примените `pbmad init --force`. Этот флаг пропускает вопрос, сохраняя предупреждение.
 
 ## Аудит туров SEP ERP
 
@@ -86,11 +86,12 @@ PBMAD очищает локальные данные при начале зап�
 
 Стартовые профили собирают разные сведения о рабочем каталоге. Укажите `--repo` для репозитория или пакета внутри workspace и `--focus` для имён файлов задачи.
 
-Пайплайны `new-page` и `new-component` входят в базовый набор.
+В базовый набор входят пайплайны [`ui-layout`](templates/starter/pipelines/ui-layout.md) для вёрстки страниц, модальных окон и таблиц и [`new-component`](templates/starter/pipelines/new-component.md) для создания компонентов.
 
 ~~~powershell
-pbmad run start new-page --dir ./pbmad-project --repo ./sep_erp_client --focus TimeTrackingPage.vue
-pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client/packages/erp-widgets --client ./sep_erp_client
+pbmad run start ui-layout --dir ./pbmad-project --repo ./sep_erp_client --focus TimeTrackingPage.vue
+pbmad run start new-component --dir ./pbmad-project --repo ./sep_erp_client
+pbmad run start new-component --dir ./pbmad-project --repo ./sep_yui --client ./sep_erp_client
 ~~~
 
 Если у шага есть `repo`, PBMAD сначала ищет этот каталог относительно корня проекта PBMAD. Шаги, указывающие на клиент ERP, могут использовать путь из `--client`. Затем выбирается `--repo`, `--client` или корень проекта PBMAD. При обновлении пакета PBMAD снова читает сведения из выбранного каталога.
@@ -206,9 +207,9 @@ Frontmatter описывает структуру, тело — инструкц
 
 ```markdown
 ---
-id: new-page
-name: Страница по дизайну
-when: пользователь просит создать страницу по макету
+id: ui-layout
+name: Вёрстка
+when: пользователь просит сверстать страницу, модальное окно или таблицу
 rules: [org, frontend]
 steps:
   - id: analyze

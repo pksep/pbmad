@@ -41,7 +41,7 @@ test('init устанавливает базовые сценарии и под�
   assert.ok(snapshot.agents.some(agent => agent.id === 'analyst'));
   assert.ok(snapshot.rules.some(rule => rule.id === 'frontend'));
   assert.deepEqual(snapshot.pipelines.map(item => item.id).sort(), [
-    'docs-coverage', 'erp-backend-change', 'general', 'new-component', 'new-page', 'page-optimize', 'ui-bugfix',
+    'docs-coverage', 'erp-backend-change', 'erp-tour-create', 'general', 'new-component', 'page-optimize', 'ui-bugfix', 'ui-layout',
   ]);
   assert.equal(readFileSync(join(dir, 'pipelines', '.gitignore'), 'utf8'), '*\n!.gitignore\n');
   assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.pbmad\/WORKFLOW\.md/);
@@ -62,7 +62,7 @@ test('без подтверждения init перечисляет конкре
   const rule = join(dir, 'rules', 'frontend.md');
   const scenario = join(dir, 'pipelines', 'ui-bugfix.md');
   const profile = join(dir, 'agents', 'qa.md');
-  const missing = join(dir, 'pipelines', 'new-page.md');
+  const missing = join(dir, 'pipelines', 'ui-layout.md');
 
   cli(root, ['init']);
   writeFileSync(rule, 'Правило проекта');
@@ -75,7 +75,7 @@ test('без подтверждения init перечисляет конкре
     assert.match(output, /\.pbmad\/rules\/frontend\.md/);
     assert.match(output, /\.pbmad\/pipelines\/ui-bugfix\.md/);
     assert.match(output, /\.pbmad\/agents\/qa\.md/);
-    assert.match(output, /Добавить .pbmad\/pipelines\/new-page\.md/);
+    assert.match(output, /Добавить \.pbmad\/pipelines\/ui-layout\.md/);
     assert.doesNotMatch(output, /rules\/org\.md/);
   }
 
