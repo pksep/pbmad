@@ -1,6 +1,7 @@
 import type { ActivityKind, AgentActivity } from './types.js';
 import type { AgentProfile, Pipeline, PipelineStep, Run } from '../shared/types.js';
 import { hashOf } from './avatar.js';
+import { pendingClarification } from '../shared/run-state.js';
 
 export const ACTIVITY_KIND_LABELS: Record<ActivityKind, string> = {
   work: 'Работает',
@@ -55,6 +56,11 @@ export function agentActivities(agents: AgentProfile[], pipeline: Pipeline | nul
       } else if (state.status === 'waiting' && !busy.has(agent)) {
         active.set(agent, { kind: 'wait', text: 'ждёт подтверждения' });
       }
+    }
+    for (const step of pipeline.steps) {
+      const state = run.steps[step.id];
+      const agent = state?.agent ?? step.agent;
+      if (agent !== null && pendingClarification(state)) active.set(agent, { kind: 'wait', text: 'ждёт ответов' });
     }
   }
 

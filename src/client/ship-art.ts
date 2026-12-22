@@ -1,5 +1,4 @@
 export const DECK_WIDTH = 544;
-export const PASSAGE_Y = 163;
 
 export type Point = [number, number];
 
@@ -58,25 +57,40 @@ export interface Berth {
   route: Point[];
 }
 
-// Each berth opens onto the passage by way of a clear strip of floor.
-const BERTHS: Point[] = [
-  [82, 113], [119, 130], [228, 115], [320, 128], [418, 128],
-  [191, 212], [114, 222], [281, 215], [363, 221], [451, 204],
-];
-const EXTRA_COLUMNS = 4;
-const EXTRA_ROW_HEIGHT = 63;
+interface DeckPlan {
+  crew: { rest: Berth; work: Berth }[];
+  loungeSign: Point;
+  workSign: Point;
+  loungeBottom: number;
+  bottom: number;
+}
 
-export function crewBerth(index: number): Berth {
-  const berth = BERTHS[index];
-  if (berth) {
-    const [x, y] = berth;
-    return { x, y, route: [[x, PASSAGE_Y]] };
-  }
+const SEAT_COLUMNS = [112, 176, 240, 336, 400] as const;
+const DOOR_X = 288;
+const LOUNGE_TOP = 58;
+const FIRST_SEAT_Y = 110;
+const LOUNGE_ROW_HEIGHT = 50;
+const WORK_ROW_HEIGHT = 58;
 
-  const extra = index - BERTHS.length;
-  const x = 186 + extra % EXTRA_COLUMNS * 69;
-  const y = 284 + Math.floor(extra / EXTRA_COLUMNS) * EXTRA_ROW_HEIGHT;
-  return { x, y, route: [[x, y - 22], [160, y - 22], [160, PASSAGE_Y]] };
+function planDeck(count: number): DeckPlan {
+  const rows = Math.max(1, Math.ceil(count / SEAT_COLUMNS.length));
+  const loungeBottom = FIRST_SEAT_Y + (rows - 1) * LOUNGE_ROW_HEIGHT + 22;
+  const passageY = loungeBottom + 18;
+  const firstWorkY = passageY + 53;
+  const bottom = firstWorkY + (rows - 1) * WORK_ROW_HEIGHT + 51;
+  const crew = Array.from({ length: count }, (_, index) => {
+    const column = index % SEAT_COLUMNS.length;
+    const row = Math.floor(index / SEAT_COLUMNS.length);
+    const x = SEAT_COLUMNS[column]!;
+    const seatY = FIRST_SEAT_Y + row * LOUNGE_ROW_HEIGHT;
+    const workY = firstWorkY + row * WORK_ROW_HEIGHT;
+    const seatAisle = seatY + 13;
+    const workAisle = workY + 14;
+    const rest: Berth = { x, y: seatY, route: [[x, seatAisle], [DOOR_X, seatAisle], [DOOR_X, passageY]] };
+    const work: Berth = { x, y: workY, route: [[x, workAisle], [DOOR_X, workAisle], [DOOR_X, passageY]] };
+    return { rest, work };
+  });
+  return { crew, loungeSign: [255, LOUNGE_TOP - 1], workSign: [151, passageY + 6], loungeBottom, bottom };
 }
 
 function oval(ctx: CanvasRenderingContext2D, color: string, cx: number, cy: number, rx: number, ry: number): void {
@@ -234,17 +248,16 @@ function stool(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   box(ctx, '#6e4634', x + 3, y + 3, 2, 3);
 }
 
-function bench(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  box(ctx, '#9c6a4d', x + 3, y + 6, 23, 42);
-  box(ctx, INK, x, y + 2, 23, 42);
-  box(ctx, '#743e40', x + 2, y + 3, 19, 38);
-  box(ctx, '#9f554d', x + 2, y + 3, 7, 38);
-  box(ctx, '#cb7560', x + 5, y + 6, 13, 16);
-  box(ctx, '#c77560', x + 5, y + 23, 13, 15);
-  box(ctx, '#e69d73', x + 7, y + 7, 9, 3);
-  box(ctx, '#e69d73', x + 7, y + 24, 9, 2);
-  box(ctx, '#d7a065', x + 4, y, 15, 4);
-  box(ctx, '#d7a065', x + 4, y + 39, 15, 4);
+function armchair(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  box(ctx, '#32554f', x - 12, y - 17, 26, 22);
+  box(ctx, INK, x - 12, y - 22, 24, 23);
+  box(ctx, '#744249', x - 10, y - 20, 20, 18);
+  box(ctx, '#a4605a', x - 8, y - 19, 16, 8);
+  box(ctx, '#c47c67', x - 8, y - 9, 16, 7);
+  box(ctx, '#edab7c', x - 10, y - 11, 3, 9);
+  box(ctx, '#edab7c', x + 7, y - 11, 3, 9);
+  box(ctx, '#ddaa71', x - 9, y, 3, 2);
+  box(ctx, '#ddaa71', x + 6, y, 3, 2);
 }
 
 function cargo(ctx: CanvasRenderingContext2D, x: number, y: number, size = 17): void {
@@ -315,96 +328,60 @@ function helm(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   box(ctx, '#96603e', x, y - 2, 2, 2);
 }
 
-function drawRooms(ctx: CanvasRenderingContext2D, bottom: number, count: number): void {
-  rug(ctx, 55, 85, 79, 56, true);
-  rug(ctx, 47, 183, 85, 62, false);
-  rug(ctx, 182, 63, 74, 54, false);
-  rug(ctx, 290, 70, 77, 60, true);
-  rug(ctx, 245, 190, 77, 54, true);
-  rug(ctx, 375, 217, 51, 35, false);
-
-  partition(ctx, 143, 36, 140);
-  partition(ctx, 143, 180, Math.min(281, bottom - 16));
-  box(ctx, '#87583c', 141, 139, 12, 4);
-  box(ctx, '#e7b770', 142, 139, 10, 1);
-  box(ctx, '#87583c', 141, 177, 12, 4);
-  box(ctx, '#e7b770', 142, 177, 10, 1);
-  lantern(ctx, 148, 135);
-  lantern(ctx, 148, 185);
-
-  shelf(ctx, 110, 51, 28);
-  table(ctx, 52, 65, 53, 23);
-  chart(ctx, 61, 70);
-  book(ctx, 90, 72, '#567c68');
-  stool(ctx, 100, 105);
-  cargo(ctx, 112, 90, 14);
-
-  bench(ctx, 43, 192);
-  table(ctx, 73, 204, 24, 18);
-  cup(ctx, 81, 210);
-  book(ctx, 88, 207, '#a95b48');
-  stool(ctx, 99, 231);
-  barrel(ctx, 83, 256, 8);
-  barrel(ctx, 104, 264, 10);
-  cargo(ctx, 119, 246, 15);
-
-  table(ctx, 175, 58, 84, 25);
-  chart(ctx, 188, 64);
-  book(ctx, 222, 68, '#a45d4e');
-  book(ctx, 232, 63, '#6c9079');
-  cup(ctx, 244, 68);
-  stool(ctx, 202, 97);
-  shelf(ctx, 277, 44, 37);
-  table(ctx, 301, 75, 58, 23);
-  book(ctx, 313, 81, '#a56e61');
-  chart(ctx, 325, 80);
-  stool(ctx, 346, 111);
-  cargo(ctx, 382, 70, 18);
-  cargo(ctx, 399, 76, 15);
-  barrel(ctx, 380, 99, 8);
-  hatch(ctx, 368, 117);
-
-  oval(ctx, '#ad7951', 270, 142, 14, 8);
-  oval(ctx, '#6f4a39', 268, 138, 12, 7);
-  oval(ctx, '#ac7545', 268, 137, 10, 5);
-  box(ctx, INK, 264, 123, 8, 15);
-  box(ctx, '#8e5736', 265, 124, 6, 13);
-  oval(ctx, '#e3b576', 268, 123, 4, 3);
-  oval(ctx, '#93613f', 268, 123, 2, 1);
-
-  table(ctx, 172, 222, 51, 19);
-  book(ctx, 177, 228, '#5a7d6e');
-  cup(ctx, 207, 228);
-  stool(ctx, 198, 250);
-  cargo(ctx, 245, 224, 17);
-  cargo(ctx, 251, 242, 18);
-  cargo(ctx, 309, 237, 17);
-  barrel(ctx, 306, 215, 8);
-  table(ctx, 388, 220, 32, 18);
-  chart(ctx, 391, 224);
-  barrel(ctx, 433, 213, 7);
-
-  helm(ctx, 479, Math.round((24 + bottom) / 2));
-  lantern(ctx, 447, 118);
-  lantern(ctx, 453, 213);
-  lantern(ctx, 52, 115);
-  lantern(ctx, 53, 184);
-
-  for (let index = BERTHS.length; index < count; index += 1) {
-    const { x, y } = crewBerth(index);
-    table(ctx, x - 16, y + 11, 36, 15);
-    book(ctx, x - 9, y + 15, '#608273');
-    cup(ctx, x + 8, y + 16);
+function drawRooms(ctx: CanvasRenderingContext2D, plan: DeckPlan): void {
+  const { loungeBottom, bottom } = plan;
+  const loungeHeight = loungeBottom - LOUNGE_TOP;
+  rug(ctx, 85, LOUNGE_TOP, 341, loungeHeight, true);
+  partition(ctx, 82, LOUNGE_TOP, loungeBottom);
+  partition(ctx, 423, LOUNGE_TOP, loungeBottom);
+  for (const [left, right] of [[85, DOOR_X - 20], [DOOR_X + 20, 429]] as const) {
+    box(ctx, INK, left, loungeBottom - 2, right - left, 5);
+    box(ctx, '#ca9258', left + 1, loungeBottom - 2, right - left - 2, 2);
   }
+  lantern(ctx, DOOR_X - 20, loungeBottom - 1);
+  lantern(ctx, DOOR_X + 20, loungeBottom - 1);
+  shelf(ctx, 90, LOUNGE_TOP + 6, 40);
+  shelf(ctx, 377, LOUNGE_TOP + 6, 41);
+  table(ctx, DOOR_X - 14, LOUNGE_TOP + 17, 28, 13);
+  cup(ctx, DOOR_X - 9, LOUNGE_TOP + 21);
+  book(ctx, DOOR_X + 2, LOUNGE_TOP + 20, '#a95b48');
+  lantern(ctx, 153, LOUNGE_TOP + 9);
+  lantern(ctx, 352, LOUNGE_TOP + 9);
+
+  for (const [index, { rest, work }] of plan.crew.entries()) {
+    const { x, y } = rest;
+    armchair(ctx, x, y);
+    if (index % SEAT_COLUMNS.length < SEAT_COLUMNS.length - 1 && x !== 240) {
+      table(ctx, x + 23, y - 11, 19, 11);
+      cup(ctx, x + 30, y - 7);
+    }
+
+    const palette = ['#567c68', '#a45d4e', '#91709b'];
+    const { x: deskX, y: deskY } = work;
+    rug(ctx, deskX - 27, deskY - 37, 54, 46, index % 2 === 0);
+    stool(ctx, deskX - 7, deskY - 22);
+    table(ctx, deskX - 22, deskY - 13, 46, 14);
+    if (index % 3 === 0) chart(ctx, deskX - 19, deskY - 11);
+    else book(ctx, deskX - 18, deskY - 8, palette[index % palette.length]!);
+    cup(ctx, deskX + 13, deskY - 8);
+  }
+
+  const passageY = loungeBottom + 18;
+  helm(ctx, 479, passageY);
+  hatch(ctx, 453, passageY + 27);
+  lantern(ctx, 448, passageY - 21);
+  lantern(ctx, 55, passageY);
+  cargo(ctx, 50, passageY + 17, 16);
+  barrel(ctx, 66, bottom - 30, 8);
 }
 
-export function drawShip(canvas: HTMLCanvasElement, count: number): void {
-  const extraRows = Math.max(0, Math.ceil((count - BERTHS.length) / EXTRA_COLUMNS));
-  const bottom = 294 + extraRows * EXTRA_ROW_HEIGHT;
+export function drawShip(canvas: HTMLCanvasElement, count: number): DeckPlan {
+  const plan = planDeck(count);
+  const { bottom } = plan;
   canvas.width = DECK_WIDTH;
   canvas.height = bottom + 22;
   const ctx = canvas.getContext('2d');
-  if (ctx === null) return;
+  if (ctx === null) return plan;
 
   const hull = deckShape(bottom, 0);
   drawWater(ctx, canvas.height, hull);
@@ -423,7 +400,8 @@ export function drawShip(canvas: HTMLCanvasElement, count: number): void {
       box(ctx, '#eac081', x, y - 1, 4, 2);
     }
   }
-  drawRooms(ctx, bottom, count);
+  drawRooms(ctx, plan);
+  return plan;
 }
 
 const OUTFITS = [
@@ -439,7 +417,7 @@ const OUTFITS = [
 const SKIN = ['#e7b687', '#bd815c', '#edc49e', '#cf956d'];
 
 export function drawCrewSprite(canvas: HTMLCanvasElement, seed: number, silhouette: number): void {
-  canvas.width = 66;
+  canvas.width = 132;
   canvas.height = 27;
   const ctx = canvas.getContext('2d');
   if (ctx === null) return;
@@ -447,20 +425,32 @@ export function drawCrewSprite(canvas: HTMLCanvasElement, seed: number, silhouet
   const [coat, light, hat] = OUTFITS[seed % OUTFITS.length]!;
   const skin = SKIN[(seed >>> 4) % SKIN.length]!;
 
-  for (let frame = 0; frame < 3; frame += 1) {
+  for (let frame = 0; frame < 6; frame += 1) {
+    const sitting = frame === 3;
+    const working = frame >= 4;
     ctx.save();
-    ctx.translate(frame * 22, 0);
+    ctx.translate(frame * 22, sitting ? 2 : 0);
     box(ctx, '#7b513e', 3, 25, 16, 2);
-    box(ctx, '#19121e', 5, frame === 1 ? 21 : 22, 5, 4);
-    box(ctx, '#19121e', 12, frame === 2 ? 21 : 22, 5, 4);
-    box(ctx, '#694a4a', 6, frame === 1 ? 21 : 23, 3, 2);
-    box(ctx, '#694a4a', 13, frame === 2 ? 21 : 23, 3, 2);
+    const leftFoot = sitting ? 20 : frame === 1 ? 21 : 22;
+    const rightFoot = sitting ? 20 : frame === 2 ? 21 : 22;
+    box(ctx, '#19121e', sitting ? 3 : 5, leftFoot, sitting ? 7 : 5, 4);
+    box(ctx, '#19121e', 12, rightFoot, sitting ? 7 : 5, 4);
+    box(ctx, '#694a4a', sitting ? 4 : 6, leftFoot + 1, 3, 2);
+    box(ctx, '#694a4a', 13, rightFoot + 1, 3, 2);
     box(ctx, '#19121e', 3, 13, 16, 9);
     box(ctx, coat, 4, 15, 14, 6);
     box(ctx, light, 6, 15, 2, 6);
     box(ctx, hat, 14, 16, 3, 5);
     box(ctx, '#e2a36f', 3, 18 + Number(frame === 2), 3, 2);
-    box(ctx, '#e2a36f', 16, 18 + Number(frame === 1), 3, 2);
+    if (working) {
+      const handX = frame === 4 ? 17 : 18;
+      const handY = frame === 4 ? 18 : 20;
+      box(ctx, coat, 15, handY - 1, 4, 3);
+      box(ctx, skin, handX, handY, 3, 2);
+      line(ctx, '#f4d09e', [handX + 1, handY], [handX + 3, handY - 3]);
+    } else {
+      box(ctx, '#e2a36f', 16, 18 + Number(frame === 1), 3, 2);
+    }
     box(ctx, '#49303c', 7, 20, 8, 2);
     box(ctx, GOLD, 10, 20, 2, 1);
     box(ctx, '#19121e', 5, 5, 12, 11);

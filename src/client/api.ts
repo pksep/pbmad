@@ -131,6 +131,17 @@ export async function updateStep(projectId: string, runId: string, stepId: strin
   return expectRun(data);
 }
 
+export async function answerQuestions(
+  projectId: string, runId: string, stepId: string, id: string, answers: string[],
+): Promise<Run> {
+  const data = await request('/api/runs/answer', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ project: projectId, runId, step: stepId, id, answers }),
+  });
+  return expectRun(data);
+}
+
 export async function controlRun(
   projectId: string,
   runId: string,
