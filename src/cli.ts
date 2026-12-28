@@ -2,7 +2,7 @@ import type { ParsedArgs, HubInfo } from './cli-types.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
 import { parseDocument } from './core/frontmatter.js';
 import { applyInit, planInit } from './core/init.js';
+import { applyConfigImport, exportConfig, planConfigImport } from './core/config-bundle.js';
+import { diagnoseProject, printDoctorReport } from './core/doctor.js';
 import { cleanLocalRuns } from './core/retention.js';
 import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
@@ -56,11 +58,23 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
       Установить или обновить базовые правила, профили, пайплайны и инструкции для ИИ.
       --dry-run покажет изменения без записи. --force подтвердит перечисленные замены без вопроса.
 
+  pbmad init --interactive [--dir <path>]
+      Мастер первого запуска с выбором имени проекта и связанных репозиториев.
+
+  pbmad config export <file> [--dir <path>]
+      Экспортировать переносимую конфигурацию PBMAD без локальных запусков и артефактов.
+
+  pbmad config import <file> [--dir <path>] [--dry-run] [--force]
+      Импортировать переносимую конфигурацию. --dry-run покажет изменения, --force заменит конфликты.
+
   pbmad list [--dir <path>]
       Показать пайплайны проекта.
 
   pbmad check [--dir <path>]
       Проверить пайплайны, агентов и правила.
+
+  pbmad doctor [--dir <path>]
+      Проверить окружение, структуру проекта и связанные репозитории без записи файлов.
 
   pbmad clean [--dir <path>] [--dry-run]
       Очистить старые локальные данные. --dry-run показывает кандидатов на удаление.
@@ -417,10 +431,57 @@ async function confirmInit(): Promise<boolean> {
   }
 }
 
+function templateRepos(): string[] {
+  const parsed: unknown = JSON.parse(readFileSync(join(TEMPLATE_DIR, 'project.json'), 'utf8'));
+  return isRecord(parsed) && Array.isArray(parsed.repos)
+    ? parsed.repos.filter((repo): repo is string => typeof repo === 'string') : [];
+}
+
+function parseInitOptions(root: string, nameAnswer: string, reposAnswer: string): { projectName: string; repos: string[] } {
+  const defaultName = basename(root);
+  const defaults = templateRepos();
+  const projectName = nameAnswer.trim() || defaultName;
+  if (projectName.length > 120 || /[\u0000-\u001f]/u.test(projectName)) {
+    throw new Error('Название проекта должно содержать от 1 до 120 печатных символов.');
+  }
+  const defaultRepos = defaults.join(', ');
+  const repos = reposAnswer.trim() === '-'
+    ? []
+    : (reposAnswer.trim() || defaultRepos).split(',').map(repo => repo.trim()).filter(Boolean);
+  if (repos.some(repo => !/^[\w./-]+$/u.test(repo))) {
+    throw new Error('Идентификаторы репозиториев могут содержать буквы, цифры, _, ., / и -.');
+  }
+  return { projectName, repos: [...new Set(repos)] };
+}
+
+async function collectInitOptions(root: string): Promise<{ projectName: string; repos: string[] }> {
+  const defaults = templateRepos();
+  const defaultName = basename(root);
+  const defaultRepos = defaults.join(', ');
+  if (!process.stdin.isTTY) {
+    const answers = readFileSync(0, 'utf8').split(/\r?\n/u);
+    return parseInitOptions(root, answers[0] ?? '', answers[1] ?? '');
+  }
+  const input = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const nameAnswer = await input.question(`Название проекта [${defaultName}]: `);
+    const reposAnswer = await input.question(`Репозитории через запятую [${defaultRepos || 'нет'}], «-» для пустого списка: `);
+    return parseInitOptions(root, nameAnswer, reposAnswer);
+  } finally {
+    input.close();
+  }
+}
+
 async function commandInit(flags: Map<string, string | boolean>): Promise<number> {
-  const plan = planInit(startDirectory(flags), TEMPLATE_DIR);
+  const root = startDirectory(flags);
+  const interactive = flags.get('interactive') === true;
+  const firstInit = !existsSync(join(root, CONFIG_DIR, 'project.json'));
+  const options = interactive && firstInit ? await collectInitOptions(root) : undefined;
+  if (interactive && !firstInit) console.log('Проект уже инициализирован. Мастер первого запуска пропущен.');
+  const plan = planInit(root, TEMPLATE_DIR, options);
   const created = plan.changes.filter(change => change.action === 'create');
   const replaced = plan.changes.filter(change => change.action === 'replace');
+  const migrated = plan.changes.filter(change => change.action === 'migrate');
   const append = plan.changes.some(change => change.action === 'append');
   const preview = flags.get('dry-run') === true;
 
@@ -432,8 +493,9 @@ async function commandInit(flags: Map<string, string | boolean>): Promise<number
     return 0;
   }
 
-  if (preview || replaced.length) {
+  if (preview || replaced.length || migrated.length) {
     for (const change of created) console.log(`Добавить ${change.path}`);
+    for (const change of migrated) console.log(`Обновить ${change.path}`);
   }
   if (append) console.log('В AGENTS.md добавится инструкция PBMAD. Текст проекта сохранится.');
 
@@ -458,7 +520,51 @@ async function commandInit(flags: Map<string, string | boolean>): Promise<number
 
   applyInit(plan);
   console.log(`Создано файлов: ${created.length}. Обновлено: ${plan.changes.length - created.length}.`);
+  if (interactive && firstInit) {
+    console.log('Следующие шаги:');
+    console.log(`  pbmad doctor --dir "${root}"`);
+    console.log(`  pbmad view --dir "${root}"`);
+    console.log(`  pbmad list --dir "${root}"`);
+  }
 
+  return 0;
+}
+
+function commandConfig(command: string[] | undefined, flags: Map<string, string | boolean>): number {
+  const action = command?.[0];
+  const file = command?.[1];
+  if ((action !== 'export' && action !== 'import') || !file) {
+    throw new Error('Ожидается «pbmad config export <file>» или «pbmad config import <file>»');
+  }
+
+  if (action === 'export') {
+    const result = exportConfig(requireProjectDir(flags), file);
+    console.log(`Экспортировано файлов: ${result.files}. Bundle: ${result.path} (${result.bytes} байт).`);
+    return 0;
+  }
+
+  const plan = planConfigImport(startDirectory(flags), file);
+  for (const change of plan.changes) {
+    if (change.action !== 'skip') console.log(`${change.action === 'create' ? 'Добавить' : 'Заменить'} ${change.path}`);
+  }
+  if (!plan.changes.some(change => change.action !== 'skip')) {
+    console.log('Изменений нет.');
+    return 0;
+  }
+  if (plan.conflicts.length) {
+    console.warn('Внимание! Импорт заменит существующие файлы:');
+    for (const path of plan.conflicts) console.warn('  ' + path);
+  }
+  if (flags.get('dry-run') === true) {
+    console.log('Предпросмотр. Файлы не изменены.');
+    return 0;
+  }
+  if (plan.conflicts.length && flags.get('force') !== true) {
+    console.log('Импорт отменён. Для замены конфликтов повторите команду с --force.');
+    return 2;
+  }
+  applyConfigImport(plan, flags.get('force') === true);
+  console.log(`Импортировано файлов: ${plan.changes.filter(change => change.action !== 'skip').length}.`);
   return 0;
 }
 
@@ -555,6 +661,12 @@ function commandCheck(flags: Map<string, string | boolean>): number {
   );
 
   return errors > 0 ? 1 : 0;
+}
+
+function commandDoctor(flags: Map<string, string | boolean>): number {
+  const report = diagnoseProject(startDirectory(flags));
+  printDoctorReport(report);
+  return report.errors > 0 ? 1 : 0;
 }
 
 async function commandRun(command: string[], flags: Map<string, string | boolean>, executable: string[]): Promise<number> {
@@ -880,10 +992,14 @@ async function main(): Promise<number> {
       return commandProjects(flags);
     case 'init':
       return commandInit(flags);
+    case 'config':
+      return commandConfig(command.slice(1), flags);
     case 'list':
       return commandList(flags);
     case 'check':
       return commandCheck(flags);
+    case 'doctor':
+      return commandDoctor(flags);
     case 'clean': {
       const dryRun = flags.get('dry-run') === true;
       const result = cleanLocalRuns(requireProjectDir(flags), dryRun);

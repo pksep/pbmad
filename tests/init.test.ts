@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'bun:test';
@@ -44,12 +44,16 @@ test('init устанавливает базовые сценарии и под�
     'docs-coverage', 'erp-backend-change', 'erp-tour-create', 'general', 'new-component', 'page-optimize', 'ui-bugfix', 'ui-layout',
   ]);
   assert.equal(readFileSync(join(dir, 'pipelines', '.gitignore'), 'utf8'), '*\n!.gitignore\n');
+  assert.equal(readFileSync(join(dir, 'state', 'layout.json'), 'utf8'), '{\n  "schemaVersion": 1,\n  "layout": "separated-state"\n}\n');
+  assert.equal(readFileSync(join(dir, 'state', '.gitignore'), 'utf8'), '*\n!.gitignore\n!layout.json\n');
   assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.pbmad\/WORKFLOW\.md/);
   assert.match(readFileSync(join(dir, 'WORKFLOW.md'), 'utf8'), /pbmad run start/);
   assert.equal(isEditableFile('WORKFLOW.md'), false);
   assert.ok(!snapshot.rules.some(rule => rule.file === 'WORKFLOW.md'));
 
   cli(root, ['run', 'start', 'general', '--id', 'demo']);
+  assert.ok(existsSync(join(dir, 'state', 'runs', 'demo.json')));
+  assert.ok(!existsSync(join(dir, 'runs', 'demo.json')));
   const context = cli(root, ['run', 'step', 'demo', 'work', 'in_progress', '--context', 'brief']);
 
   assert.match(context, /\.pbmad\/WORKFLOW\.md/);
@@ -147,6 +151,35 @@ test('повреждённые границы блока и изменения �
   assert.throws(() => applyInit(plan), /изменился/);
   assert.equal(readFileSync(instructions, 'utf8'), 'Параллельное изменение');
   assert.ok(!existsSync(join(root, '.pbmad')));
+});
+
+test('manifest безопасно обновляет не изменённый шаблон и оставляет пользовательскую правку конфликтом', () => {
+  const root = project();
+  cli(root, ['init']);
+  const customTemplate = project();
+  cpSync(starter, customTemplate, { recursive: true });
+  const templateRule = join(customTemplate, 'rules', 'frontend.md');
+  writeFileSync(templateRule, 'Новая версия шаблона\n');
+
+  const migrated = planInit(root, customTemplate);
+  assert.equal(migrated.changes.find(change => change.path === '.pbmad/rules/frontend.md')?.action, 'migrate');
+  assert.equal(migrated.changes.some(change => change.action === 'replace'), false);
+  applyInit(migrated);
+  assert.equal(readFileSync(join(root, '.pbmad', 'rules', 'frontend.md'), 'utf8'), 'Новая версия шаблона\n');
+
+  writeFileSync(join(root, '.pbmad', 'rules', 'frontend.md'), 'Моё правило\n');
+  writeFileSync(templateRule, 'Следующая версия шаблона\n');
+  const conflict = planInit(root, customTemplate);
+  assert.equal(conflict.changes.find(change => change.path === '.pbmad/rules/frontend.md')?.action, 'replace');
+});
+
+test('повреждённый manifest требует обычного подтверждения обновления', () => {
+  const root = project();
+  cli(root, ['init']);
+  writeFileSync(join(root, '.pbmad', 'manifest.json'), '{broken');
+  const plan = planInit(root, starter);
+
+  assert.equal(plan.changes.find(change => change.path === '.pbmad/manifest.json')?.action, 'replace');
 });
 
 test('init не обновляет правила через ссылку на внешний каталог', () => {

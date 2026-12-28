@@ -2,6 +2,7 @@ import type { RunContextScope, AuditContextRow, SavedTourContext, StoredTourEvid
 import { realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { readJson, writeAtomic, writeJson } from './files.js';
+import { runtimeDir } from './layout.js';
 
 import type { Run, StepStatus } from '../shared/types.js';
 import { isRecord } from '../shared/guards.js';
@@ -13,7 +14,7 @@ export const TOUR_PIPELINE = 'erp-tour-audit';
 export function runContextDir(dir: string, runId: string): string {
   if (!isRunId(runId)) throw new Error('Некорректный id запуска');
 
-  return join(dir, 'contexts', 'run-' + runId);
+  return join(runtimeDir(dir, 'contexts'), 'run-' + runId);
 }
 
 export function contextPath(dir: string, runId: string, stepId: string): string {
