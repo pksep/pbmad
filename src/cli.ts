@@ -11,6 +11,7 @@ import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
 import { parseDocument } from './core/frontmatter.js';
 import { applyInit, planInit } from './core/init.js';
 import { applyConfigImport, exportConfig, planConfigImport } from './core/config-bundle.js';
+import { diagnoseProject, printDoctorReport } from './core/doctor.js';
 import { cleanLocalRuns } from './core/retention.js';
 import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
@@ -68,6 +69,9 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
 
   pbmad check [--dir <path>]
       Проверить пайплайны, агентов и правила.
+
+  pbmad doctor [--dir <path>]
+      Проверить окружение, структуру проекта и связанные репозитории без записи файлов.
 
   pbmad clean [--dir <path>] [--dry-run]
       Очистить старые локальные данные. --dry-run показывает кандидатов на удаление.
@@ -602,6 +606,12 @@ function commandCheck(flags: Map<string, string | boolean>): number {
   return errors > 0 ? 1 : 0;
 }
 
+function commandDoctor(flags: Map<string, string | boolean>): number {
+  const report = diagnoseProject(startDirectory(flags));
+  printDoctorReport(report);
+  return report.errors > 0 ? 1 : 0;
+}
+
 async function commandRun(command: string[], flags: Map<string, string | boolean>, executable: string[]): Promise<number> {
   const dir = requireProjectDir(flags);
   const action = command[0];
@@ -931,6 +941,8 @@ async function main(): Promise<number> {
       return commandList(flags);
     case 'check':
       return commandCheck(flags);
+    case 'doctor':
+      return commandDoctor(flags);
     case 'clean': {
       const dryRun = flags.get('dry-run') === true;
       const result = cleanLocalRuns(requireProjectDir(flags), dryRun);
