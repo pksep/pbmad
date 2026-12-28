@@ -2,7 +2,7 @@ import type { ParsedArgs, HubInfo } from './cli-types.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -57,6 +57,9 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad init [--dir <path>] [--dry-run] [--force]
       Установить или обновить базовые правила, профили, пайплайны и инструкции для ИИ.
       --dry-run покажет изменения без записи. --force подтвердит перечисленные замены без вопроса.
+
+  pbmad init --interactive [--dir <path>]
+      Мастер первого запуска с выбором имени проекта и связанных репозиториев.
 
   pbmad config export <file> [--dir <path>]
       Экспортировать переносимую конфигурацию PBMAD без локальных запусков и артефактов.
@@ -428,8 +431,54 @@ async function confirmInit(): Promise<boolean> {
   }
 }
 
+function templateRepos(): string[] {
+  const parsed: unknown = JSON.parse(readFileSync(join(TEMPLATE_DIR, 'project.json'), 'utf8'));
+  return isRecord(parsed) && Array.isArray(parsed.repos)
+    ? parsed.repos.filter((repo): repo is string => typeof repo === 'string') : [];
+}
+
+function parseInitOptions(root: string, nameAnswer: string, reposAnswer: string): { projectName: string; repos: string[] } {
+  const defaultName = basename(root);
+  const defaults = templateRepos();
+  const projectName = nameAnswer.trim() || defaultName;
+  if (projectName.length > 120 || /[\u0000-\u001f]/u.test(projectName)) {
+    throw new Error('Название проекта должно содержать от 1 до 120 печатных символов.');
+  }
+  const defaultRepos = defaults.join(', ');
+  const repos = reposAnswer.trim() === '-'
+    ? []
+    : (reposAnswer.trim() || defaultRepos).split(',').map(repo => repo.trim()).filter(Boolean);
+  if (repos.some(repo => !/^[\w./-]+$/u.test(repo))) {
+    throw new Error('Идентификаторы репозиториев могут содержать буквы, цифры, _, ., / и -.');
+  }
+  return { projectName, repos: [...new Set(repos)] };
+}
+
+async function collectInitOptions(root: string): Promise<{ projectName: string; repos: string[] }> {
+  const defaults = templateRepos();
+  const defaultName = basename(root);
+  const defaultRepos = defaults.join(', ');
+  if (!process.stdin.isTTY) {
+    const answers = readFileSync(0, 'utf8').split(/\r?\n/u);
+    return parseInitOptions(root, answers[0] ?? '', answers[1] ?? '');
+  }
+  const input = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const nameAnswer = await input.question(`Название проекта [${defaultName}]: `);
+    const reposAnswer = await input.question(`Репозитории через запятую [${defaultRepos || 'нет'}], «-» для пустого списка: `);
+    return parseInitOptions(root, nameAnswer, reposAnswer);
+  } finally {
+    input.close();
+  }
+}
+
 async function commandInit(flags: Map<string, string | boolean>): Promise<number> {
-  const plan = planInit(startDirectory(flags), TEMPLATE_DIR);
+  const root = startDirectory(flags);
+  const interactive = flags.get('interactive') === true;
+  const firstInit = !existsSync(join(root, CONFIG_DIR, 'project.json'));
+  const options = interactive && firstInit ? await collectInitOptions(root) : undefined;
+  if (interactive && !firstInit) console.log('Проект уже инициализирован. Мастер первого запуска пропущен.');
+  const plan = planInit(root, TEMPLATE_DIR, options);
   const created = plan.changes.filter(change => change.action === 'create');
   const replaced = plan.changes.filter(change => change.action === 'replace');
   const migrated = plan.changes.filter(change => change.action === 'migrate');
@@ -471,6 +520,12 @@ async function commandInit(flags: Map<string, string | boolean>): Promise<number
 
   applyInit(plan);
   console.log(`Создано файлов: ${created.length}. Обновлено: ${plan.changes.length - created.length}.`);
+  if (interactive && firstInit) {
+    console.log('Следующие шаги:');
+    console.log(`  pbmad doctor --dir "${root}"`);
+    console.log(`  pbmad view --dir "${root}"`);
+    console.log(`  pbmad list --dir "${root}"`);
+  }
 
   return 0;
 }

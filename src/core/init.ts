@@ -19,6 +19,11 @@ interface InitChange {
   action: 'create' | 'replace' | 'append' | 'migrate';
 }
 
+export interface InitOptions {
+  projectName?: string;
+  repos?: string[];
+}
+
 export interface InitPlan {
   root: string;
   changes: InitChange[];
@@ -116,7 +121,7 @@ function manifestContent(template: string): Buffer {
   return Buffer.from(JSON.stringify({ schemaVersion: TEMPLATE_SCHEMA_VERSION, files }, null, 2) + '\n');
 }
 
-export function planInit(root: string, template: string): InitPlan {
+export function planInit(root: string, template: string, options: InitOptions = {}): InitPlan {
   const changes: InitChange[] = [];
   const previousManifest = readManifest(root);
 
@@ -130,7 +135,11 @@ export function planInit(root: string, template: string): InitPlan {
       const project: unknown = JSON.parse(after.toString());
       if (!isRecord(project)) throw new Error('Некорректный шаблон project.json');
 
-      after = Buffer.from(JSON.stringify({ ...project, name: basename(root) }, null, 2) + '\n');
+      after = Buffer.from(JSON.stringify({
+        ...project,
+        name: options.projectName ?? basename(root),
+        ...(options.repos ? { repos: options.repos } : {}),
+      }, null, 2) + '\n');
     }
 
     if (before && sameContent(path, before, after)) continue;
