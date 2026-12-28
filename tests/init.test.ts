@@ -154,7 +154,12 @@ test('init не обновляет правила через ссылку на �
   const outside = project();
 
   mkdirSync(join(root, '.pbmad'));
-  symlinkSync(outside, join(root, '.pbmad', 'rules'), 'junction');
+  try {
+    symlinkSync(outside, join(root, '.pbmad', 'rules'), 'junction');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
+    throw error;
+  }
   assert.throws(() => planInit(root, starter), /без ссылок/);
   assert.ok(!existsSync(join(outside, 'frontend.md')));
 });

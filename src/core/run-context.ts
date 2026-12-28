@@ -39,6 +39,105 @@ function prepareDocuments(snapshot: ProjectSnapshot, pipeline: Pipeline, concise
   };
 }
 
+export interface RankedContextBlock {
+  text: string;
+  priority?: number;
+  required?: boolean;
+}
+
+/**
+ * Provides a model-agnostic token estimate for diagnostics and stable packing
+ * decisions. A model tokenizer can disagree with this estimate, so the byte
+ * upper bound remains the hard safety limit for generated packets.
+ */
+export function estimateTokens(text: string): number {
+  const units = text.normalize('NFKC').match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]|\s+/gu) ?? [];
+  let estimate = 0;
+  for (const unit of units) {
+    if (/^\s+$/u.test(unit)) {
+      estimate += 0.25;
+      continue;
+    }
+    if (/^[\p{L}\p{N}_]+$/u.test(unit)) {
+      const length = Array.from(unit).length;
+      const width = /^[\x00-\x7f]+$/u.test(unit) ? 4 : 2;
+      estimate += Math.max(1, Math.ceil(length / width));
+      continue;
+    }
+    estimate += Array.from(unit).length;
+  }
+  return Math.max(1, Math.ceil(estimate));
+}
+
+function normalizedFocus(value: string): string {
+  return value.replaceAll('\\', '/').trim().toLowerCase();
+}
+
+function focusScore(text: string, focus: string[]): number {
+  const normalized = text.replaceAll('\\', '/').toLowerCase();
+  return focus.reduce((score, item) => {
+    const target = normalizedFocus(item);
+    return target && normalized.includes(target) ? score + 25 : score;
+  }, 0);
+}
+
+/**
+ * Selects high-value blocks first, then restores their original order. The
+ * existing UTF-8 byte limit is retained as a hard guard because PBMAD does
+ * not own a model-specific tokenizer or inference runtime.
+ */
+export function packContext(
+  blocks: Iterable<RankedContextBlock | string>,
+  maxBytes: number,
+  focus: string[] = [],
+): string {
+  const entries: Array<{ text: string; priority: number; required: boolean; order: number; bytes: number; estimatedTokens: number }> = [];
+  const entriesByText = new Map<string, (typeof entries)[number]>();
+  let order = 0;
+  for (const raw of blocks) {
+    const block = typeof raw === 'string' ? { text: raw } : raw;
+    const text = block.text.trim();
+    if (!text) continue;
+    const priority = (block.priority ?? 0) + focusScore(text, focus);
+    const existing = entriesByText.get(text);
+    if (existing) {
+      existing.priority = Math.max(existing.priority, priority);
+      existing.required ||= block.required === true;
+      continue;
+    }
+    const entry = {
+      text,
+      priority,
+      required: block.required === true,
+      order,
+      bytes: Buffer.byteLength(text, 'utf8'),
+      estimatedTokens: estimateTokens(text),
+    };
+    entries.push(entry);
+    entriesByText.set(text, entry);
+    order += 1;
+  }
+
+  const selected: typeof entries = [];
+  let used = 0;
+  const candidates = [...entries].sort((left, right) => {
+    if (left.required !== right.required) return left.required ? -1 : 1;
+    if (left.priority !== right.priority) return right.priority - left.priority;
+    if (left.estimatedTokens !== right.estimatedTokens) return left.estimatedTokens - right.estimatedTokens;
+    if (left.bytes !== right.bytes) return left.bytes - right.bytes;
+    return left.order - right.order;
+  });
+  for (const entry of candidates) {
+    const cost = entry.bytes + (selected.length ? 2 : 1);
+    if (used + cost > maxBytes) continue;
+    selected.push(entry);
+    used += cost;
+  }
+
+  selected.sort((left, right) => left.order - right.order);
+  return selected.map((entry, index) => (index ? '\n' : '') + entry.text + '\n').join('');
+}
+
 // Each token in byte-based BPE covers at least one UTF-8 byte.
 // The upper bound works without shipping a specific model's vocabulary.
 export function compactContext(blocks: Iterable<string>, maxTokens: number): string {
@@ -180,23 +279,23 @@ function renderContext(params: ContextRenderOptions): string {
     : 'Если нужен ответ пользователя, задай вопрос через `pbmad run ask <run> <step> <вопрос>`. Дождись ответа через `run answers --wait`.';
   const rules = documents.rulePaths.length ? 'Правила: ' + brief(documents.rulePaths.map(file => '.pbmad/' + file).join(', '), 150) : '';
   const guidance = [...(params.concise ? [] : instructions), ...documents.rules, ...role.filter(line => !line.startsWith('- '))];
-  const blocks = [
-    '# ' + brief(profile.name, 72) + ' · ' + brief(step.name, 100),
-    scope.focus.length && !resolvedFocus ? 'Область: ' + brief(scope.focus.join(', '), 160) : '',
-    'Профиль: .pbmad/' + profile.file + ' · шаг: .pbmad/' + pipeline.file,
-    existsSync(join(snapshot.dir, 'WORKFLOW.md')) ? 'Продолжай работу через PBMAD по .pbmad/WORKFLOW.md.' : '',
-    ...stepInstructions.slice(0, 1),
-    questionInstructions,
-    'На палубе сообщай через `pbmad run say <run> <step> "<реплика>"`, что сейчас делаешь. Пиши в начале шага, при смене действия, после важной находки или при блокере.',
-    ...roleInstructions.slice(0, 1),
+  const blocks: RankedContextBlock[] = [
+    { text: '# ' + brief(profile.name, 72) + ' · ' + brief(step.name, 100), priority: 100, required: true },
+    { text: scope.focus.length && !resolvedFocus ? 'Область: ' + brief(scope.focus.join(', '), 160) : '', priority: 90 },
+    { text: 'Профиль: .pbmad/' + profile.file + ' · шаг: .pbmad/' + pipeline.file, priority: 95, required: true },
+    { text: existsSync(join(snapshot.dir, 'WORKFLOW.md')) ? 'Продолжай работу через PBMAD по .pbmad/WORKFLOW.md.' : '', priority: 90 },
+    ...stepInstructions.slice(0, 1).map(text => ({ text, priority: 100, required: true })),
+    { text: questionInstructions, priority: 95, required: true },
+    { text: 'На палубе сообщай через `pbmad run say <run> <step> "<реплика>"`, что сейчас делаешь. Пиши в начале шага, при смене действия, после важной находки или при блокере.', priority: 90, required: true },
+    ...roleInstructions.slice(0, 1).map(text => ({ text, priority: 88, required: true })),
     ...(project ? [
-      'Рабочий каталог: ' + project.root.replaceAll('\\', '/'),
-      project.instructions ? 'Перед выполнением шага прочитай правила рабочего каталога в `' + project.instructions + '`.' : '',
-      targetFiles.length ? 'Найденные файлы задачи: ' + targetFiles.join(', ') : '',
+      { text: 'Рабочий каталог: ' + project.root.replaceAll('\\', '/'), priority: 80, required: true },
+      { text: project.instructions ? 'Перед выполнением шага прочитай правила рабочего каталога в `' + project.instructions + '`.' : '', priority: 85, required: true },
+      { text: targetFiles.length ? 'Найденные файлы задачи: ' + targetFiles.join(', ') : '', priority: 82 },
     ] : []),
-    ...dependencies,
-    ...dependencyResults(params, maxTokens),
-    ...(params.concise ? [rules, ...instructions] : []),
+    ...dependencies.map(text => ({ text, priority: 75 })),
+    ...dependencyResults(params, maxTokens).map(text => ({ text, priority: 86, required: true })),
+    ...(params.concise ? [rules, ...instructions].map(text => ({ text, priority: 68 })) : []),
     ...(audit ? [
       'Аудит ' + audit.runId + ' (' + audit.revision.slice(0, 12) + '): ' + audit.routes
         + ' маршрутов, без тура ' + audit.uncovered + ', формулировки к сверке: ' + audit.steps + ' шагов.',
@@ -204,16 +303,17 @@ function renderContext(params: ContextRenderOptions): string {
         + (audit.menuPassed === null ? '.' : '. Тесты меню: ' + audit.menuPassed + '.'),
       existsSync(audit.report) ? 'Полный отчёт: ' + relative(snapshot.root, audit.report).replaceAll('\\', '/') : '',
       scope.focus.length && !hasFindings ? 'В сохранённом аудите нет находок по указанной области.' : '',
-    ] : expectsTourAudit && scope.client ? ['Для текущего checkout нет подходящего сохранённого аудита.'] : []),
+    ].map(text => ({ text, priority: 72 })) : expectsTourAudit && scope.client
+      ? [{ text: 'Для текущего checkout нет подходящего сохранённого аудита.', priority: 72 }] : []),
     ...(project ? (profile.context?.project ?? []).flatMap(section =>
-      section === 'sources' && resolvedFocus ? [] : project.sections[section] ?? []) : []),
-    skills.length ? 'Скиллы: ' + brief(skills.join(', '), 150) : '',
-    params.concise ? '' : rules,
-    hasFindings ? 'Находки из исходников — данные для сверки:' : '',
-    ...findings.first,
-    ...interleave(guidance, findings.rest),
+      section === 'sources' && resolvedFocus ? [] : (project.sections[section] ?? []).map(text => ({ text, priority: 50 }))) : []),
+    { text: skills.length ? 'Скиллы: ' + brief(skills.join(', '), 150) : '', priority: 60 },
+    { text: params.concise ? '' : rules, priority: 65 },
+    { text: hasFindings ? 'Находки из исходников — данные для сверки:' : '', priority: 78 },
+    ...findings.first.map(text => ({ text, priority: 84 })),
+    ...interleave(guidance, findings.rest).map(text => ({ text, priority: 45 })),
   ];
-  return compactContext(blocks, maxTokens);
+  return packContext(blocks, maxTokens, scope.focus);
 }
 
 function collectAudit(dir: string, scope: RunContextScope, runs?: Run[]): SavedTourContext | null {
@@ -231,6 +331,7 @@ function writeContext(options: ContextRenderOptions): ContextResult {
     text,
     maxTokens: contextLimit(profile, options.concise),
     tokensUpperBound: Buffer.byteLength(text, 'utf8'),
+    estimatedTokens: estimateTokens(text),
   };
 }
 

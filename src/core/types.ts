@@ -86,6 +86,7 @@ export interface ContextResult {
   text: string;
   maxTokens: number;
   tokensUpperBound: number;
+  estimatedTokens: number;
 }
 
 export interface CleanupResult {

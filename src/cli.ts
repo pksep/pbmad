@@ -701,7 +701,7 @@ function readStepResult(flags: Map<string, string | boolean>): unknown {
 }
 
 function printContextPath(context: NonNullable<ReturnType<typeof refreshStepContext>>): void {
-  console.log(`Контекст (верхняя оценка ${context.tokensUpperBound}/${context.maxTokens} токенов): ${context.path}`);
+  console.log(`Контекст (верхняя оценка ${context.tokensUpperBound}/${context.maxTokens} байт, примерно ${context.estimatedTokens} токенов): ${context.path}`);
 }
 
 function runContext(dir: string, runId: string | undefined, stepId: string | undefined): number {

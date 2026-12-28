@@ -42,12 +42,22 @@ function inheritedPaths(root: string): string[] {
 }
 
 function packageManager(paths: string[], manifest: Record<string, unknown> | null): string | null {
-  for (const [index, path] of paths.entries()) {
-    const data = index === 0 ? manifest : readJson(join(path, 'package.json'));
-    const declared = isRecord(data) ? data.packageManager : null;
-    if (typeof declared === 'string' && /^(bun|pnpm|yarn|npm)@[\w.+-]+$/.test(declared)) return declared;
+  const declared = isRecord(manifest) ? manifest.packageManager : null;
+  if (typeof declared === 'string' && /^(bun|pnpm|yarn|npm)@[\w.+-]+$/.test(declared)) return declared;
+
+  const localPath = paths[0];
+  if (localPath) {
+    for (const [manager, names] of Object.entries(LOCKFILES)) {
+      if (names.some(name => existsSync(join(localPath, name)))) return manager;
+    }
   }
-  for (const path of paths) {
+
+  for (const path of paths.slice(1)) {
+    const data = readJson(join(path, 'package.json'));
+    const inherited = isRecord(data) ? data.packageManager : null;
+    if (typeof inherited === 'string' && /^(bun|pnpm|yarn|npm)@[\w.+-]+$/.test(inherited)) return inherited;
+  }
+  for (const path of paths.slice(1)) {
     for (const [manager, names] of Object.entries(LOCKFILES)) {
       if (names.some(name => existsSync(join(path, name)))) return manager;
     }
