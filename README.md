@@ -215,6 +215,7 @@ pbmad run answers page-change analyze --wait
 ```
 .pbmad/
   project.json        # имя проекта и список репозиториев
+  manifest.json       # версия и контрольные суммы установленных шаблонов
   WORKFLOW.md         # порядок работы ИИ через PBMAD
   rules/*.md          # правила
   agents/*.md         # профили агентов и их портреты
@@ -226,7 +227,7 @@ pbmad run answers page-change analyze --wait
     artifacts/        # тяжёлые артефакты аудитов
 ```
 
-Новые проекты хранят runtime-данные в `.pbmad/state`, а конфигурацию оставляют в корне `.pbmad`. Файл `.pbmad/state/.gitignore` оставляет в Git только описание layout. Проекты, где уже существуют старые `runs`, `contexts` или `artifacts`, продолжают использовать эти каталоги до отдельной миграции.
+Новые проекты хранят runtime-данные в `.pbmad/state`, а конфигурацию оставляют в корне `.pbmad`. Файл `.pbmad/state/.gitignore` оставляет в Git только описание layout. `manifest.json` запоминает контрольные суммы последней установленной версии шаблонов. Проекты, где уже существуют старые `runs`, `contexts` или `artifacts`, продолжают использовать эти каталоги до отдельной миграции.
 
 ### Пайплайн
 

@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { writeAtomic } from './files.js';
 
 const BUNDLE_SCHEMA_VERSION = 1;
-const CONFIG_FILES = ['project.json', 'WORKFLOW.md'];
+const CONFIG_FILES = ['project.json', 'WORKFLOW.md', 'manifest.json'];
 const CONFIG_DIRECTORIES = ['agents', 'pipelines', 'rules', 'skills'];
 const STATE_FILES = ['state/.gitignore', 'state/layout.json'];
 

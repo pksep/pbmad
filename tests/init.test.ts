@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'bun:test';
@@ -151,6 +151,35 @@ test('повреждённые границы блока и изменения �
   assert.throws(() => applyInit(plan), /изменился/);
   assert.equal(readFileSync(instructions, 'utf8'), 'Параллельное изменение');
   assert.ok(!existsSync(join(root, '.pbmad')));
+});
+
+test('manifest безопасно обновляет не изменённый шаблон и оставляет пользовательскую правку конфликтом', () => {
+  const root = project();
+  cli(root, ['init']);
+  const customTemplate = project();
+  cpSync(starter, customTemplate, { recursive: true });
+  const templateRule = join(customTemplate, 'rules', 'frontend.md');
+  writeFileSync(templateRule, 'Новая версия шаблона\n');
+
+  const migrated = planInit(root, customTemplate);
+  assert.equal(migrated.changes.find(change => change.path === '.pbmad/rules/frontend.md')?.action, 'migrate');
+  assert.equal(migrated.changes.some(change => change.action === 'replace'), false);
+  applyInit(migrated);
+  assert.equal(readFileSync(join(root, '.pbmad', 'rules', 'frontend.md'), 'utf8'), 'Новая версия шаблона\n');
+
+  writeFileSync(join(root, '.pbmad', 'rules', 'frontend.md'), 'Моё правило\n');
+  writeFileSync(templateRule, 'Следующая версия шаблона\n');
+  const conflict = planInit(root, customTemplate);
+  assert.equal(conflict.changes.find(change => change.path === '.pbmad/rules/frontend.md')?.action, 'replace');
+});
+
+test('повреждённый manifest требует обычного подтверждения обновления', () => {
+  const root = project();
+  cli(root, ['init']);
+  writeFileSync(join(root, '.pbmad', 'manifest.json'), '{broken');
+  const plan = planInit(root, starter);
+
+  assert.equal(plan.changes.find(change => change.path === '.pbmad/manifest.json')?.action, 'replace');
 });
 
 test('init не обновляет правила через ссылку на внешний каталог', () => {

@@ -432,6 +432,7 @@ async function commandInit(flags: Map<string, string | boolean>): Promise<number
   const plan = planInit(startDirectory(flags), TEMPLATE_DIR);
   const created = plan.changes.filter(change => change.action === 'create');
   const replaced = plan.changes.filter(change => change.action === 'replace');
+  const migrated = plan.changes.filter(change => change.action === 'migrate');
   const append = plan.changes.some(change => change.action === 'append');
   const preview = flags.get('dry-run') === true;
 
@@ -443,8 +444,9 @@ async function commandInit(flags: Map<string, string | boolean>): Promise<number
     return 0;
   }
 
-  if (preview || replaced.length) {
+  if (preview || replaced.length || migrated.length) {
     for (const change of created) console.log(`Добавить ${change.path}`);
+    for (const change of migrated) console.log(`Обновить ${change.path}`);
   }
   if (append) console.log('В AGENTS.md добавится инструкция PBMAD. Текст проекта сохранится.');
 
