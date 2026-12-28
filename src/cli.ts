@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CONFIG_DIR, findProjectDir, loadProject } from './core/project.js';
 import { parseDocument } from './core/frontmatter.js';
 import { applyInit, planInit } from './core/init.js';
+import { applyConfigImport, exportConfig, planConfigImport } from './core/config-bundle.js';
 import { cleanLocalRuns } from './core/retention.js';
 import { MAX_STEP_RESULT_FILE_BYTES } from './core/step-result.js';
 import { refreshStepContext, startRunWithContext } from './core/run-context.js';
@@ -55,6 +56,12 @@ const USAGE = `pbmad — пайплайны, правила и агенты пр
   pbmad init [--dir <path>] [--dry-run] [--force]
       Установить или обновить базовые правила, профили, пайплайны и инструкции для ИИ.
       --dry-run покажет изменения без записи. --force подтвердит перечисленные замены без вопроса.
+
+  pbmad config export <file> [--dir <path>]
+      Экспортировать переносимую конфигурацию PBMAD без локальных запусков и артефактов.
+
+  pbmad config import <file> [--dir <path>] [--dry-run] [--force]
+      Импортировать переносимую конфигурацию. --dry-run покажет изменения, --force заменит конфликты.
 
   pbmad list [--dir <path>]
       Показать пайплайны проекта.
@@ -459,6 +466,44 @@ async function commandInit(flags: Map<string, string | boolean>): Promise<number
   applyInit(plan);
   console.log(`Создано файлов: ${created.length}. Обновлено: ${plan.changes.length - created.length}.`);
 
+  return 0;
+}
+
+function commandConfig(command: string[] | undefined, flags: Map<string, string | boolean>): number {
+  const action = command?.[0];
+  const file = command?.[1];
+  if ((action !== 'export' && action !== 'import') || !file) {
+    throw new Error('Ожидается «pbmad config export <file>» или «pbmad config import <file>»');
+  }
+
+  if (action === 'export') {
+    const result = exportConfig(requireProjectDir(flags), file);
+    console.log(`Экспортировано файлов: ${result.files}. Bundle: ${result.path} (${result.bytes} байт).`);
+    return 0;
+  }
+
+  const plan = planConfigImport(startDirectory(flags), file);
+  for (const change of plan.changes) {
+    if (change.action !== 'skip') console.log(`${change.action === 'create' ? 'Добавить' : 'Заменить'} ${change.path}`);
+  }
+  if (!plan.changes.some(change => change.action !== 'skip')) {
+    console.log('Изменений нет.');
+    return 0;
+  }
+  if (plan.conflicts.length) {
+    console.warn('Внимание! Импорт заменит существующие файлы:');
+    for (const path of plan.conflicts) console.warn('  ' + path);
+  }
+  if (flags.get('dry-run') === true) {
+    console.log('Предпросмотр. Файлы не изменены.');
+    return 0;
+  }
+  if (plan.conflicts.length && flags.get('force') !== true) {
+    console.log('Импорт отменён. Для замены конфликтов повторите команду с --force.');
+    return 2;
+  }
+  applyConfigImport(plan, flags.get('force') === true);
+  console.log(`Импортировано файлов: ${plan.changes.filter(change => change.action !== 'skip').length}.`);
   return 0;
 }
 
@@ -880,6 +925,8 @@ async function main(): Promise<number> {
       return commandProjects(flags);
     case 'init':
       return commandInit(flags);
+    case 'config':
+      return commandConfig(command.slice(1), flags);
     case 'list':
       return commandList(flags);
     case 'check':
