@@ -7,6 +7,7 @@ import { isRecord } from '../shared/guards.js';
 import type { Run } from '../shared/types.js';
 import { runContextDir, TOUR_PIPELINE, tourEvidenceClient, tourEvidenceFile } from './context-store.js';
 import { readJson } from './files.js';
+import { runtimeDir } from './layout.js';
 import { listRuns, readRun, runFile, runLockFile } from './runs.js';
 
 const FULL_AUDITS = 3;
@@ -50,14 +51,15 @@ function removeEmptyDir(path: string): void {
 export function cleanLocalRuns(dir: string, dryRun = false, snapshot?: Run[]): CleanupResult {
   const result: CleanupResult = { files: [], bytes: 0 };
   dir = resolve(dir);
-  if (!isDirectory(dir) || !isDirectory(join(dir, 'runs'))) return result;
+  const runsDirectory = runtimeDir(dir, 'runs');
+  if (!isDirectory(dir) || !isDirectory(runsDirectory)) return result;
 
-  const contexts = isDirectory(join(dir, 'contexts'));
-  const artifacts = isDirectory(join(dir, 'artifacts'));
+  const contexts = isDirectory(runtimeDir(dir, 'contexts'));
+  const artifacts = isDirectory(runtimeDir(dir, 'artifacts'));
   const runs = (snapshot ?? listRuns(dir)).filter(run => isRunId(run.id) && !run.id.startsWith('.') && isFinal(run))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
   const entries = runs.map(run => {
-    const folder = join(dir, 'artifacts', run.id);
+    const folder = join(runtimeDir(dir, 'artifacts'), run.id);
     return { run, folder, hasArtifacts: artifacts && run.pipeline === TOUR_PIPELINE && isDirectory(folder)
       && hasAuditManifest(join(folder, 'input.json')) };
   });

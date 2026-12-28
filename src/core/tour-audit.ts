@@ -9,6 +9,7 @@ import { collectInventory } from '../tour/inventory.mjs';
 import { canonicalClient, saveTourContextEvidence, TOUR_PIPELINE } from './context-store.js';
 import { readJson, writeAtomic, writeJson } from './files.js';
 import { cleanCheckoutRevision } from './git.mjs';
+import { runtimeDir } from './layout.js';
 import { loadProject } from './project.js';
 import { maintainLocalRuns } from './retention.js';
 import { startRunWithContext } from './run-context.js';
@@ -56,7 +57,7 @@ export async function runTourAudit(options: TourAuditOptions): Promise<number> {
   }
   if (options.id && options.resume) throw new Error('Используйте --id для нового запуска или --resume для продолжения');
 
-  const output = resolve(options.output ?? join(options.dir, 'artifacts'));
+  const output = resolve(options.output ?? runtimeDir(options.dir, 'artifacts'));
   const manifest = { client, revision: cleanCheckoutRevision(client), schemaVersion: 1 };
   const run = options.resume ? readRun(runFile(options.dir, options.resume))
     : startRunWithContext(snapshot, pipeline, options.id, { client, artifactRoot: output }).run;

@@ -44,12 +44,16 @@ test('init устанавливает базовые сценарии и под�
     'docs-coverage', 'erp-backend-change', 'erp-tour-create', 'general', 'new-component', 'page-optimize', 'ui-bugfix', 'ui-layout',
   ]);
   assert.equal(readFileSync(join(dir, 'pipelines', '.gitignore'), 'utf8'), '*\n!.gitignore\n');
+  assert.equal(readFileSync(join(dir, 'state', 'layout.json'), 'utf8'), '{\n  "schemaVersion": 1,\n  "layout": "separated-state"\n}\n');
+  assert.equal(readFileSync(join(dir, 'state', '.gitignore'), 'utf8'), '*\n!.gitignore\n!layout.json\n');
   assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.pbmad\/WORKFLOW\.md/);
   assert.match(readFileSync(join(dir, 'WORKFLOW.md'), 'utf8'), /pbmad run start/);
   assert.equal(isEditableFile('WORKFLOW.md'), false);
   assert.ok(!snapshot.rules.some(rule => rule.file === 'WORKFLOW.md'));
 
   cli(root, ['run', 'start', 'general', '--id', 'demo']);
+  assert.ok(existsSync(join(dir, 'state', 'runs', 'demo.json')));
+  assert.ok(!existsSync(join(dir, 'runs', 'demo.json')));
   const context = cli(root, ['run', 'step', 'demo', 'work', 'in_progress', '--context', 'brief']);
 
   assert.match(context, /\.pbmad\/WORKFLOW\.md/);

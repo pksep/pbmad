@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { asString } from './values.js';
 import { readJson, writeJson } from './files.js';
+import { runtimeDir } from './layout.js';
 import { loadProject, resolveAgentId } from './project.js';
 import { canSaveStepResult, parseStepResult } from './step-result.js';
 import {
@@ -78,7 +79,7 @@ export function deriveRunStatus(run: Run): RunStatus {
 }
 
 export function runsDir(dir: string): string {
-  return join(dir, 'runs');
+  return runtimeDir(dir, 'runs');
 }
 
 export function runFile(dir: string, runId: string): string {
@@ -164,7 +165,7 @@ export function createRun(dir: string, pipeline: Pipeline, requestedId?: string,
   let id = base;
   let counter = 2;
 
-  while (existsSync(runFile(dir, id)) || existsSync(join(dir, 'contexts', 'run-' + id))
+  while (existsSync(runFile(dir, id)) || existsSync(join(runtimeDir(dir, 'contexts'), 'run-' + id))
     || (artifactRoot && existsSync(join(artifactRoot, id)))) {
     id = `${base}-${counter}`;
     counter += 1;

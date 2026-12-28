@@ -207,9 +207,14 @@ pbmad run answers page-change analyze --wait
   rules/*.md          # правила
   agents/*.md         # профили агентов и их портреты
   pipelines/*.md      # пайплайны
-  runs/*.json         # журналы запусков
-  contexts/run-*/     # сжатые пакеты шагов и находки аудита
+  state/
+    layout.json       # версия layout локального состояния
+    runs/*.json       # журналы запусков
+    contexts/run-*/   # сжатые пакеты шагов и находки аудита
+    artifacts/        # тяжёлые артефакты аудитов
 ```
+
+Новые проекты хранят runtime-данные в `.pbmad/state`, а конфигурацию оставляют в корне `.pbmad`. Файл `.pbmad/state/.gitignore` оставляет в Git только описание layout. Проекты, где уже существуют старые `runs`, `contexts` или `artifacts`, продолжают использовать эти каталоги до отдельной миграции.
 
 ### Пайплайн
 

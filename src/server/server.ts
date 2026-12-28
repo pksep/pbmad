@@ -819,7 +819,8 @@ function watchDirectory(dir: string, onChange: (path: string) => void): () => vo
       const relativePath = String(filename).split(sep).join('/');
 
       const topLevel = relativePath.split('/', 1)[0];
-      if (relativePath.endsWith('.tmp') || relativePath.endsWith('.json.lock') || topLevel === 'artifacts' || topLevel === 'contexts') {
+      if (relativePath.endsWith('.tmp') || relativePath.endsWith('.json.lock')
+        || topLevel === 'artifacts' || topLevel === 'contexts' || topLevel === 'state') {
         return;
       }
 
